@@ -1,0 +1,7 @@
+# lan 模式：封掉 awdl0 上除 mDNS(5353) 外的全部出向 UDP，
+# 让 AirDrop 的数据面改用普通 Wi-Fi 接口（en2）上的 QUIC。
+# 只封 out，接收方向不受影响；QUIC 目的端口每次会话都变，所以按端口段封。
+# 注意：不要同时封掉对端的局域网路径，AirDrop 不会回退到 TCP 8770。
+
+pass  out quick on awdl0 proto udp to any port 5353
+block drop out quick on awdl0 proto udp to any port 1024:65535
