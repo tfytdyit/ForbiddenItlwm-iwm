@@ -2195,8 +2195,12 @@ iwm_awdl_tx_setup(struct iwm_softc *sc, uint32_t macIdAndColor)
         return epoch == awdlEpoch && generation == sc->sc_generation && !awdlBlocked && !dmaDetaching;
     };
     auto &ring = sc->txq[kIwmAwdlTxQueue];
+    // -itlawdlnoap: in standalone mode there is no station link (state is not
+    // RUN); the listener MAC is the only MAC on the PHY and TX is independent
+    // of the BSS station, so the RUN check only applies to the associated path.
     if (!live() || !isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_DQA_SUPPORT) ||
-        sc->sc_ic.ic_opmode != IEEE80211_M_STA || sc->sc_ic.ic_state != IEEE80211_S_RUN ||
+        sc->sc_ic.ic_opmode != IEEE80211_M_STA ||
+        (sc->sc_ic.ic_state != IEEE80211_S_RUN && !awdlStandaloneBound) ||
         !ring.desc || !ring.cmd || ring.queued || awdlTx.generation == generation)
         return EBUSY;
 
@@ -2412,7 +2416,12 @@ iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
 {
     auto *bss = sc->sc_ic.ic_bss;
     auto &ring = sc->txq[kIwmAwdlTxQueue];
-    if (dmaDetaching || !bss || !bss->ni_chan || bss->ni_chan == IEEE80211_CHAN_ANYC ||
+    // Standalone (-itlawdlnoap) runs without an association, where the default
+    // node's ni_chan is IEEE80211_CHAN_ANYC; the channel comes from
+    // sc_awdl_channel in that case.
+    const bool standalone = awdlStandaloneBound;
+    if (dmaDetaching || !bss ||
+        (!standalone && (!bss->ni_chan || bss->ni_chan == IEEE80211_CHAN_ANYC)) ||
         ring.queued >= kIwmAwdlTxWindow || mbuf_next(packet) || mbuf_len(packet) > MCLBYTES ||
         mbuf_pkthdr_len(packet) != mbuf_len(packet)) {
         mbuf_freem(packet);
@@ -2442,7 +2451,10 @@ iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
         frameBytes[22] = (uint8_t)(seq & 0xff);
         frameBytes[23] = (uint8_t)(seq >> 8);
     }
-    const uint8_t preferred = IEEE80211_IS_CHAN_2GHZ(bss->ni_chan) && !iwm_coex_is_shared_ant_avail(sc)
+    const unsigned awdlChan = sc->sc_awdl_channel;
+    const bool awdl2GHz = awdlChan && awdlChan < IEEE80211_CHAN_MAX &&
+        IEEE80211_IS_CHAN_2GHZ(&sc->sc_ic.ic_channels[awdlChan]);
+    const uint8_t preferred = awdl2GHz && !iwm_coex_is_shared_ant_avail(sc)
         ? sc->non_shared_ant : 0;
     const uint8_t antenna = ItlAWDL::iwmTxAntenna(iwm_fw_valid_tx_ant(sc), preferred);
     unsigned rate = ItlAWDL::iwmTxLegacyMbps(kind);
@@ -4000,6 +4012,10 @@ out:
             sc->sc_newstate(ic, nstate, arg);
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
             if (nstate == IEEE80211_S_RUN)
+                that->iwm_awdl_arm(250);
+            else if (that->awdlStandaloneEnabled && nstate <= IEEE80211_S_SCAN)
+                // -itlawdlnoap: keep the standalone listener ticking while the
+                // interface is up without a joined network (SCAN/INIT).
                 that->iwm_awdl_arm(250);
 #endif
         }

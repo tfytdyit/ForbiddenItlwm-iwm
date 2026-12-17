@@ -523,6 +523,7 @@ private:
     void iwm_awdl_tick();
     bool iwm_awdl_active(struct iwm_softc *);
     unsigned iwm_awdl_associated_channel();
+    unsigned iwm_awdl_standalone_channel();
     unsigned iwm_awdl_station_channel();
     bool iwm_awdl_channel_permitted(unsigned);
     bool iwm_awdl_channel_listen_permitted(unsigned);
@@ -550,6 +551,14 @@ private:
     CTimeout *awdlTimer;
     struct task awdlTask;
     bool awdlEnabled, awdlTxEnabled, awdlDataRxPromiscEnabled, awdlBlocked, awdlBusy, awdlMacAdded, awdlBound;
+    // -itlawdlnoap: with Wi-Fi on but no network joined, keep the AWDL listener
+    // bound to the idle station PHY on an allowed AWDL channel (standalone, no
+    // station MAC in the binding) so AirDrop does not need an association.
+    bool awdlStandaloneEnabled = false;
+    bool awdlStandaloneBound = false;
+    bool awdlStandalonePhyDirty = false;
+    unsigned awdlStandaloneChannel = 0;
+    int awdlStandalonePhyResult = 0;
     bool awdlForceMode, awdlDeviceMatch, awdlFirmwareMatch;
     bool awdlRxSampleEnabled;
     bool awdlRocEnabled, awdlRocBlocked, awdlRocPlanEnabled, awdlRocPlanReady;
