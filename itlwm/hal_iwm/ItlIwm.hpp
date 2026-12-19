@@ -589,6 +589,9 @@ private:
     bool awdlLqEnable = false;
     int awdlLqResult = -1;
     uint32_t awdlLqSent = 0;
+    // S4 (-itlawdliwmstalink): add the AWDL station as IWM_STA_LINK instead of
+    // GENERAL_PURPOSE so the firmware gives it a TX rate (TLC) state.
+    bool awdlStaLink = false;
     // M2c probe (-itlawdliwmba): ask the peer for a Block Ack session on TID 0
     // before any data path change, so we learn whether it accepts at all.
     bool awdlBaEnabled = false, awdlBaTried = false, awdlBaAccepted = false;

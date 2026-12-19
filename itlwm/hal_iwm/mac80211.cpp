@@ -2261,7 +2261,9 @@ iwm_awdl_tx_setup(struct iwm_softc *sc, uint32_t macIdAndColor)
     cmd.station_flags_msk = htole32(IWM_STA_FLG_FAT_EN_MSK | IWM_STA_FLG_MIMO_EN_MSK);
     const bool haveStaType = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_STA_TYPE);
     if (haveStaType)
-        cmd.station_type = IWM_STA_GENERAL_PURPOSE;
+        cmd.station_type = awdlStaLink ? IWM_STA_LINK : IWM_STA_GENERAL_PURPOSE;
+    if (awdlStaLink && awdlAwSyncAddr[0])
+        memcpy(cmd.addr, awdlAwSyncAddr, ETHER_ADDR_LEN);
     uint32_t status = IWM_ADD_STA_SUCCESS;
     int err = iwm_send_cmd_pdu_status(sc, IWM_ADD_STA,
         haveStaType ? sizeof(cmd) : sizeof(struct iwm_add_sta_cmd_v7), &cmd, &status);
@@ -2361,7 +2363,7 @@ iwm_awdl_ba_apply(struct iwm_softc *sc)
     cmd.station_flags_msk = htole32(IWM_STA_FLG_FAT_EN_MSK | IWM_STA_FLG_MIMO_EN_MSK);
     const bool haveStaType = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_STA_TYPE);
     if (haveStaType)
-        cmd.station_type = IWM_STA_GENERAL_PURPOSE;
+        cmd.station_type = awdlStaLink ? IWM_STA_LINK : IWM_STA_GENERAL_PURPOSE;
     uint32_t status = IWM_ADD_STA_SUCCESS;
     const int err = iwm_send_cmd_pdu_status(sc, IWM_ADD_STA,
         haveStaType ? sizeof(cmd) : sizeof(struct iwm_add_sta_cmd_v7), &cmd, &status);
@@ -2386,23 +2388,61 @@ iwm_awdl_lq_apply(struct iwm_softc *sc)
     if (!validAnt)
         return 0;
     const bool mimo2 = awdlMimo2x2 && (validAnt & IWM_ANT_AB) == IWM_ANT_AB;
+    const bool bothAnt = (validAnt & IWM_ANT_AB) == IWM_ANT_AB;
+    const uint8_t a = (validAnt & IWM_ANT_A) ? uint8_t(IWM_ANT_A) : uint8_t(IWM_ANT_B);
+    const uint8_t b = a == IWM_ANT_A ? uint8_t(IWM_ANT_B) : uint8_t(IWM_ANT_A);
     struct iwm_lq_cmd lq{};
     lq.sta_id = IWM_MONITOR_STA_ID;
     lq.flags = LQ_FLAGS_COLOR_INC(0);             /* first colour */
-    lq.mimo_delim = 6;                             /* SISO primary fills 0..5 */
-    lq.single_stream_ant_msk = validAnt;
-    lq.dual_stream_ant_msk = mimo2 ? uint8_t(IWM_ANT_AB) : 0;
+    lq.single_stream_ant_msk = a;                  /* SISO: one antenna only */
+    lq.dual_stream_ant_msk = bothAnt ? uint8_t(IWM_ANT_AB) : 0;
     for (int i = 0; i < IWM_AC_NUM; i++)
         lq.initial_rate_index[i] = 0;
     lq.agg_time_limit = htole16(IWL_MVM_RS_AGG_TIME_LIMIT);
     lq.agg_disable_start_th = IWL_MVM_RS_AGG_DISABLE_START;
     lq.agg_frame_cnt_limit = LINK_QUAL_AGG_FRAME_LIMIT_DEF;
-    /* one legal HT20 SISO MCS7 entry in every retry slot; the data path does not
-     * use the table (STA_RATE is clear), so this only keeps the firmware happy. */
-    const uint32_t rate = (uint32_t(validAnt) << IWM_RATE_MCS_ANT_POS) |
-                          RATE_MCS_HT_MSK | IWL_RATE_HT_SISO_MCS_7_PLCP;
-    for (int i = 0; i < IWM_LQ_MAX_RETRY_NUM; i++)
-        lq.rs_table[i] = cpu_to_le32(rate);
+    // S3c: build the rate table the way rs_build_rates_table() lays it out
+    // (primary column, secondary column, then legacy), instead of repeating one
+    // entry: the firmware validates the columns split at mimo_delim.
+    auto htRate = [](uint8_t ant, uint8_t plcp, bool isMimo) -> uint32_t {
+        const uint32_t ants = isMimo ? uint32_t(IWM_ANT_AB) : uint32_t(ant);
+        return (ants << RATE_MCS_ANT_POS) | RATE_MCS_RTS_REQUIRED_MSK |
+               RATE_MCS_HT_MSK | plcp;
+    };
+    int idx = 0;
+    if (mimo2) {
+        /* primary MIMO2 column: MCS15, 14, 13 x2 retries */
+        lq.mimo_delim = 6;
+        for (int mcs = 7; mcs >= 5; --mcs) {
+            for (int r = 0; r < 2; ++r)
+                lq.rs_table[idx++] = cpu_to_le32(htRate(IWM_ANT_AB, uint8_t(0x8 + mcs), true));
+        }
+        /* secondary SISO column: MCS7 A, MCS6 B, MCS5 A */
+        for (int mcs = 7, k = 0; mcs >= 5; --mcs, ++k)
+            lq.rs_table[idx++] = cpu_to_le32(htRate((k & 1) ? b : a, uint8_t(mcs), false));
+    } else {
+        lq.mimo_delim = 0;                         /* SISO start: no MIMO column */
+        for (int mcs = 7; mcs >= 5; --mcs) {
+            for (int r = 0; r < 2; ++r)
+                lq.rs_table[idx++] = cpu_to_le32(htRate(a, uint8_t(mcs), false));
+        }
+    }
+    /* legacy column: 54,48,36,... alternating antennas (retry 2 for the first
+     * two, 1 for the rest) until the 16 slots are filled. */
+    static const int legacyIdx[] = {
+        IWL_RATE_54M_INDEX, IWL_RATE_48M_INDEX, IWL_RATE_36M_INDEX,
+        IWL_RATE_24M_INDEX, IWL_RATE_18M_INDEX, IWL_RATE_12M_INDEX,
+        IWL_RATE_9M_INDEX,  IWL_RATE_6M_INDEX,
+    };
+    for (unsigned k = 0; idx < IWM_LQ_MAX_RETRY_NUM && k < nitems(legacyIdx); ++k) {
+        const uint32_t plcp = iwl_rates[legacyIdx[k]].plcp;
+        for (int r = 0; r < (k < 2 ? 2 : 1) && idx < IWM_LQ_MAX_RETRY_NUM; ++r) {
+            const uint8_t ant = (bothAnt && ((idx + r) & 1)) ? b : a;
+            lq.rs_table[idx++] = cpu_to_le32((uint32_t(ant) << RATE_MCS_ANT_POS) | plcp);
+        }
+    }
+    while (idx < IWM_LQ_MAX_RETRY_NUM)
+        lq.rs_table[idx++] = lq.rs_table[IWM_LQ_MAX_RETRY_NUM - 1];
     lq.ss_params = 0;
     awdlLqSent = 1;
     awdlLqResult = iwl_mvm_send_lq_cmd(sc, &lq);
@@ -2880,6 +2920,7 @@ iwm_awdl_tx_publish()
     root->setProperty("ITLAWDLIwmMimo2x2", awdlMimo2x2);
     root->setProperty("ITLAWDLIwmValidTxAnt", uint32_t(iwm_fw_valid_tx_ant(&com)), 32);
     root->setProperty("ITLAWDLIwmAwdlLqEnable", awdlLqEnable);
+    root->setProperty("ITLAWDLIwmStaLink", awdlStaLink);
     root->setProperty("ITLAWDLIwmAwdlLqSent", awdlLqSent, 32);
     root->setProperty("ITLAWDLIwmAwdlLqResult", uint32_t(awdlLqResult), 32);
     char baHex[3 * sizeof(awdlBaSample) + 1] = {};

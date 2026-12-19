@@ -202,6 +202,9 @@ attach(IOPCIDevice *device)
             /* S3: corrected LINK_QUALITY command for the AWDL monitor station. */
             awdlLqEnable = awdlBaEnabled &&
                 PE_parse_boot_argn("-itlawdliwmlq", &argument, sizeof(argument));
+            /* S4: IWM_STA_LINK station type for the AWDL station. */
+            awdlStaLink = awdlTxEnabled &&
+                PE_parse_boot_argn("-itlawdliwmstalink", &argument, sizeof(argument));
             awdlAwSyncEnabled = awdlEnabled &&
                 PE_parse_boot_argn("-itlawdliwmawsync", &argument, sizeof(argument));
             /* Stall recovery: off by default. l3qua confirmed on the AC 9461 that it breaks
