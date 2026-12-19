@@ -339,6 +339,7 @@ public:
     int    iwm_awdl_tx_tick(struct iwm_softc *, uint8_t channel, const uint8_t *address);
     void   iwm_awdl_tx_publish();
     void   iwm_awdl_tx_complete(struct iwm_softc *, struct iwm_tx_resp *, uint8_t index);
+    void   iwm_awdl_action_tx_complete(struct iwm_softc *, struct iwm_tx_resp *);
     void   iwm_awdl_ba_notif(struct iwm_softc *, struct iwm_ba_notif *);
     int    iwm_awdl_tx_submit(struct iwm_softc *, mbuf_t, const uint8_t *address);
     void   iwm_awdl_roc_tx_tick(uint64_t now);
@@ -604,6 +605,13 @@ private:
     uint32_t awdlMacIdColor = 0, awdlBaStaResult = 0;
     bool awdlBaStaApplied = false;
     int awdlBaLastErr = 0;
+    // S5: anchor the BA session's sequence space on the aggregate queue's TFD
+    // slot, and hold submissions while an ADDBA request is in flight so the
+    // predicted start sequence is still the next one stamped when the answer
+    // arrives. Action frames move to their own queue once BA is accepted.
+    uint16_t awdlBaStartSeq = 0;
+    uint64_t awdlBaHoldUntilUS = 0;
+    uint32_t awdlBaAnchorMiss = 0, awdlBaHoldSkips = 0;
     ItlAWDL::PeerSchedule awdlAwSyncSched = {};
     uint8_t awdlAwSyncAddr[6] = {};
     uint64_t awdlAwSyncHeardUS = 0;
