@@ -129,6 +129,7 @@ public:
     void iwm_awdl_tx_reset() { events.push_back(TxReset); }
     int iwm_awdl_ba_request(iwm_softc *) { return 0; }
     void iwm_awdl_ba_apply(iwm_softc *) {}
+    int iwm_awdl_lq_apply(iwm_softc *) { return 0; }
 
     int issue(Event event)
     {
@@ -171,6 +172,8 @@ public:
     bool awdlMacAdded = false, awdlBound = false;
     bool awdlStallRecoverEnabled = false;
     bool awdlBaEnabled = false, awdlBaAccepted = false, awdlBaStaApplied = false;
+    bool awdlLqEnable = false;
+    uint32_t awdlLqSent = 0;
     unsigned awdlRecovers = 0;
     struct {
         uint64_t lastData = 0;

@@ -27,7 +27,7 @@ program = r'''
 #include <initializer_list>
 #include <vector>
 
-enum { IWM_TX_RING_COUNT = 256, kIwmAwdlTxQueue = 2, IWM_MONITOR_STA_ID = 2,
+enum { IWM_TX_RING_COUNT = 256, kIwmAwdlTxQueue = 2, kIwmAwdlActionQueue = 9, IWM_MONITOR_STA_ID = 2,
        IWM_MAX_TID_COUNT = 8, kAwdlBaTid = 7, IWM_SCD_CFG_DISABLE_QUEUE = 0, IWM_SCD_QUEUE_CFG = 29,
        IWM_REMOVE_STA = 25, IWM_TX_STATUS_SUCCESS = 1, IWM_TX_STATUS_DIRECT_DONE = 2,
        IWM_TX_STATUS_MSK = 0xff, Flush = 1, Reset = 3 };
@@ -38,7 +38,7 @@ struct iwm_tx_ring {
     int qid = kIwmAwdlTxQueue, cur = 0, tail = 0, queued = 0;
     iwm_tx_data data[IWM_TX_RING_COUNT];
 };
-struct iwm_softc { int sc_generation = 1; iwm_tx_ring txq[3]; };
+struct iwm_softc { int sc_generation = 1; iwm_tx_ring txq[10]; };
 struct iwm_agg_tx_status { uint16_t status; };
 struct iwm_tx_resp { unsigned ssn; iwm_agg_tx_status status; };
 static bool ieee80211_is_data(uint16_t fc) { return (fc & 0x0c) == 0x08; }
@@ -62,10 +62,11 @@ public:
         uint32_t lastStatus = 0, noStatus = 0, ok = 0, failed = 0, dataOK = 0, dataFailed = 0;
         uint32_t aggRuns = 0, aggFrames = 0, aggMax = 0;
     } awdlTx;
-    uint64_t awdlLastCompleteUS = 0;
+    uint64_t awdlLastCompleteUS = 0, awdlBaHoldUntilUS = 123;
     int iwm_awdl_tx_teardown(iwm_softc *);
     void iwm_awdl_tx_reset();
     void iwm_awdl_tx_complete(iwm_softc *, iwm_tx_resp *, uint8_t);
+    void iwm_awdl_action_tx_complete(iwm_softc *, iwm_tx_resp *);
     int command(iwm_softc *sc, int kind) {
         commands.push_back(kind);
         if (staleAt == commands.size()) {
@@ -77,14 +78,17 @@ public:
         return errorAt == commands.size() ? EIO : 0;
     }
     int iwm_flush_tx_path(iwm_softc *sc, unsigned mask) {
-        assert(mask == (1U << kIwmAwdlTxQueue));
+        assert(mask == ((1U << kIwmAwdlTxQueue) | (1U << kIwmAwdlActionQueue)));
         return command(sc, Flush);
     }
     int iwm_send_cmd_pdu(iwm_softc *sc, int kind, int, unsigned length, void *data) {
         if (kind == IWM_SCD_QUEUE_CFG) {
             auto *cfg = static_cast<iwm_scd_txq_cfg_cmd *>(data);
-            assert(length == sizeof(*cfg) && cfg->scd_queue == kIwmAwdlTxQueue &&
-                   cfg->sta_id == IWM_MONITOR_STA_ID && cfg->enable == IWM_SCD_CFG_DISABLE_QUEUE);
+            assert(length == sizeof(*cfg) && cfg->sta_id == IWM_MONITOR_STA_ID &&
+                   cfg->enable == IWM_SCD_CFG_DISABLE_QUEUE);
+            assert((cfg->scd_queue == kIwmAwdlTxQueue &&
+                    cfg->tid == (awdlBaEnabled ? kAwdlBaTid : IWM_MAX_TID_COUNT)) ||
+                   (cfg->scd_queue == kIwmAwdlActionQueue && cfg->tid == IWM_MAX_TID_COUNT));
         } else {
             auto *sta = static_cast<iwm_rm_sta_cmd *>(data);
             assert(kind == IWM_REMOVE_STA && length == sizeof(*sta) && sta->sta_id == IWM_MONITOR_STA_ID);
@@ -92,11 +96,11 @@ public:
         return command(sc, kind);
     }
     void iwm_reset_tx_ring(iwm_softc *sc, iwm_tx_ring *ring) {
-        assert(ring == &sc->txq[kIwmAwdlTxQueue]);
+        assert(ring == &sc->txq[kIwmAwdlTxQueue] || ring == &sc->txq[kIwmAwdlActionQueue]);
         assert(command(sc, Reset) == 0);
     }
     void iwm_reset_sched(iwm_softc *, int qid, int, uint8_t sta) {
-        assert(qid == kIwmAwdlTxQueue && sta == IWM_MONITOR_STA_ID);
+        assert((qid == kIwmAwdlTxQueue || qid == kIwmAwdlActionQueue) && sta == IWM_MONITOR_STA_ID);
         ++resetSlots;
     }
     void iwm_txd_done(iwm_softc *, iwm_tx_data *entry) {
@@ -111,6 +115,8 @@ program += "\nint ItlIwm::iwm_awdl_tx_teardown(iwm_softc *sc)\n" + body("iwm_awd
 program += "\nvoid ItlIwm::iwm_awdl_tx_reset()\n" + body("iwm_awdl_tx_reset")
 program += ("\nvoid ItlIwm::iwm_awdl_tx_complete(iwm_softc *sc, iwm_tx_resp *response, uint8_t index)\n"
             + body("iwm_awdl_tx_complete"))
+program += ("\nvoid ItlIwm::iwm_awdl_action_tx_complete(iwm_softc *sc, iwm_tx_resp *response)\n"
+            + body("iwm_awdl_action_tx_complete"))
 program += r'''
 
 int main() {
@@ -118,11 +124,12 @@ int main() {
         ItlIwm driver;
         iwm_softc sc;
         assert(driver.iwm_awdl_tx_teardown(&sc) == 0);
-        assert((driver.commands == std::vector<int>{Flush, IWM_SCD_QUEUE_CFG, IWM_REMOVE_STA, Reset}));
-        assert(!driver.awdlTx.ready && driver.awdlTx.generation == -1);
-        assert(driver.iwm_awdl_tx_teardown(&sc) == 0 && driver.commands.size() == 4);
+        assert((driver.commands == std::vector<int>{Flush, IWM_SCD_QUEUE_CFG, IWM_SCD_QUEUE_CFG,
+                                                    IWM_REMOVE_STA, Reset, Reset}));
+        assert(!driver.awdlTx.ready && driver.awdlTx.generation == -1 && driver.awdlBaHoldUntilUS == 0);
+        assert(driver.iwm_awdl_tx_teardown(&sc) == 0 && driver.commands.size() == 6);
     }
-    for (unsigned step = 1; step <= 3; ++step) {
+    for (unsigned step = 1; step <= 4; ++step) {
         for (unsigned mode = 0; mode < 3; ++mode) {
             ItlIwm driver;
             iwm_softc sc;
@@ -154,6 +161,23 @@ int main() {
         response = {258, {0x86}};
         driver.iwm_awdl_tx_complete(&sc, &response, 1);
         assert(ring.queued == 0 && driver.freed == 4 && driver.awdlTx.dataFailed == 1 && !driver.awdlTx.lastProgress);
+    }
+    {
+        ItlIwm driver;
+        iwm_softc sc;
+        auto &ring = sc.txq[kIwmAwdlActionQueue];
+        ring.qid = kIwmAwdlActionQueue;
+        ring.tail = 255;
+        ring.cur = 1;
+        ring.queued = 2;
+        ring.data[255] = {true, 0xd0};
+        ring.data[0] = {true, 0xd0};
+        iwm_tx_resp response{256, {IWM_TX_STATUS_SUCCESS}};
+        driver.iwm_awdl_action_tx_complete(&sc, &response);
+        assert(ring.tail == 0 && ring.queued == 1 && driver.freed == 1 && driver.awdlTx.ok == 1);
+        response.ssn = 257;
+        driver.iwm_awdl_action_tx_complete(&sc, &response);
+        assert(ring.tail == 1 && ring.queued == 0 && driver.freed == 2 && driver.resetSlots == 2);
     }
     puts("iwm AWDL TX queue teardown, generation changes, and ring reclamation: passed (mocked firmware)");
 }
