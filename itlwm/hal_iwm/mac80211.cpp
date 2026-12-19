@@ -2538,6 +2538,7 @@ iwm_awdl_ba_request(struct iwm_softc *sc)
     awdlBaBlock = 0;
     awdlBaNextTryUS = baNowUS + 1000000;
     ++awdlBaToken;
+    awdlBaReqToken = awdlBaToken;
     // S5: the BA window must start exactly at the next data frame's sequence
     // number, and that number must match the TFD slot the firmware assigns
     // (seq mod 256 == slot). Predict it for the slot right after this action
@@ -3016,6 +3017,9 @@ iwm_awdl_tx_publish()
     root->setProperty("ITLAWDLIwmActionQueued", com.txq[kIwmAwdlActionQueue].queued, 32);
     root->setProperty("ITLAWDLIwmBaAnswers", awdlBaAnswers, 32);
     root->setProperty("ITLAWDLIwmBaStatus", awdlBaStatus, 32);
+    root->setProperty("ITLAWDLIwmBaReqToken", uint32_t(awdlBaReqToken), 32);
+    root->setProperty("ITLAWDLIwmBaAnsToken", uint32_t(awdlBaAnsToken), 32);
+    root->setProperty("ITLAWDLIwmBaTokenMatch", awdlBaTokenMatched);
     root->setProperty("ITLAWDLIwmBaErrors", awdlBaErrors, 32);
     root->setProperty("ITLAWDLIwmBaBlock", awdlBaBlock, 32);
     root->setProperty("ITLAWDLIwmBaCalls", awdlBaCalls, 32);

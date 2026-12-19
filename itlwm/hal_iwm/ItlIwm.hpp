@@ -597,6 +597,9 @@ private:
     // before any data path change, so we learn whether it accepts at all.
     bool awdlBaEnabled = false, awdlBaTried = false, awdlBaAccepted = false;
     uint8_t awdlBaToken = 0;
+    // S6 diagnostics: did the accepted answer belong to the latest request?
+    uint8_t awdlBaReqToken = 0, awdlBaAnsToken = 0;
+    bool awdlBaTokenMatched = false;
     uint32_t awdlBaAnswers = 0, awdlBaStatus = 0xffff, awdlBaErrors = 0, awdlBaBlock = 0;
     uint32_t awdlBaCalls = 0, awdlBaAttempts = 0, awdlBaSeen = 0;
     uint8_t awdlBaSample[40] = {};

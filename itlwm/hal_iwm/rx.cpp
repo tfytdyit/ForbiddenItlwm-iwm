@@ -188,6 +188,8 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
             ++awdlBaAnswers;
             awdlBaStatus = baAnswer.status;
             awdlBaToken = baAnswer.token;
+            awdlBaAnsToken = baAnswer.token;
+            awdlBaTokenMatched = awdlBaAnsToken == awdlBaReqToken;
             awdlBaAccepted = baAnswer.status == 0 && baAnswer.immediate;
         }
     }
@@ -248,6 +250,8 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
             ++awdlBaAnswers;
             awdlBaStatus = answer.status;
             awdlBaToken = answer.token;
+            awdlBaAnsToken = answer.token;
+            awdlBaTokenMatched = awdlBaAnsToken == awdlBaReqToken;
             awdlBaAccepted = answer.status == 0 && answer.immediate;
         }
     }
