@@ -2762,6 +2762,7 @@ void ItlIwm::
 iwm_awdl_ba_notif(struct iwm_softc *sc, struct iwm_ba_notif *ba)
 {
     auto &ring = sc->txq[kIwmAwdlTxQueue];
+    awdlTx.lastAggUS = iwmAwdlTxUptimeUS();
     ++awdlTx.aggBaRuns;
     awdlTx.aggBaTxed += ba->txed;
     awdlTx.aggBaAcked += ba->txed_2_done;
@@ -3033,6 +3034,14 @@ iwm_awdl_tx_publish()
     root->setProperty("ITLAWDLIwmBaCalls", awdlBaCalls, 32);
     root->setProperty("ITLAWDLIwmBaAttempts", awdlBaAttempts, 32);
     root->setProperty("ITLAWDLIwmBaSeen", awdlBaSeen, 32);
+    root->setProperty("ITLAWDLIwmBaActionReq", awdlBaReqSeen, 32);
+    root->setProperty("ITLAWDLIwmDelbaSeen", awdlDelbaSeen, 32);
+    uint64_t aggAgeMS = 0xffffffffu;
+    if (awdlTx.lastAggUS) {
+        const uint64_t aggNow = iwmAwdlTxUptimeUS();
+        aggAgeMS = aggNow > awdlTx.lastAggUS ? (aggNow - awdlTx.lastAggUS) / 1000 : 0;
+    }
+    root->setProperty("ITLAWDLIwmTxAggBaAgeMS", uint32_t(aggAgeMS), 32);
     root->setProperty("ITLAWDLIwmBaStaApplied", awdlBaStaApplied);
     root->setProperty("ITLAWDLIwmBaStaResult", awdlBaStaResult, 32);
     root->setProperty("ITLAWDLIwmMimo2x2", awdlMimo2x2);

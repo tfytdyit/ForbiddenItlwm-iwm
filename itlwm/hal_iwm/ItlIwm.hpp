@@ -499,6 +499,7 @@ private:
         uint32_t aggBaTxed = 0; // frames the firmware reported as sent in those BA notifications
         uint32_t aggBaAcked = 0;// of those, acknowledged
         uint32_t aggBaMax = 0;  // largest txed in one BA notification
+        uint64_t lastAggUS = 0; // S9: uptime of the latest BA notification
         uint32_t queueConflict = 0; // setup refused because the AP link owns the queue
     } awdlTx;
 #endif
@@ -602,6 +603,8 @@ private:
     bool awdlBaTokenMatched = false;
     uint32_t awdlBaAnswers = 0, awdlBaStatus = 0xffff, awdlBaErrors = 0, awdlBaBlock = 0;
     uint32_t awdlBaCalls = 0, awdlBaAttempts = 0, awdlBaSeen = 0;
+    // S9: classify Block Ack action frames seen on air (0 req, 1 answer, 2 DELBA)
+    uint32_t awdlBaReqSeen = 0, awdlDelbaSeen = 0;
     uint8_t awdlBaSample[40] = {};
     uint8_t awdlBaSampleLen = 0;
     uint64_t awdlBaNextTryUS = 0;

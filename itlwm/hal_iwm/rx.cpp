@@ -179,6 +179,13 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
     if (awdlBaEnabled && !rocFrame && frame.actionCandidate && frame.actionCategory == 3) {
         ++awdlBaSeen;
         const size_t baLength = trimZeroPadding(bytes, mbuf_len(m));
+        if (baLength >= 26) {
+            const uint8_t actionCode = bytes[25];
+            if (actionCode == 0)
+                ++awdlBaReqSeen;
+            else if (actionCode == 2)
+                ++awdlDelbaSeen;
+        }
         if (awdlBaSeen == 1) {
             awdlBaSampleLen = uint8_t(MIN(baLength, sizeof(awdlBaSample)));
             memcpy(awdlBaSample, bytes, awdlBaSampleLen);
