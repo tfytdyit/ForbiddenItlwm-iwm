@@ -2454,10 +2454,12 @@ iwm_awdl_lq_apply(struct iwm_softc *sc)
     // S3c: build the rate table the way rs_build_rates_table() lays it out
     // (primary column, secondary column, then legacy), instead of repeating one
     // entry: the firmware validates the columns split at mimo_delim.
+    // S7: no RTS_REQUIRED in the table. iwlwifi sets it for congested APs,
+    // but the AWDL injection path never used RTS; if TLC takes the aggregated
+    // A-MPDU rate from this table an unanswered RTS would kill the whole BA.
     auto htRate = [](uint8_t ant, uint8_t plcp, bool isMimo) -> uint32_t {
         const uint32_t ants = isMimo ? uint32_t(IWM_ANT_AB) : uint32_t(ant);
-        return (ants << RATE_MCS_ANT_POS) | RATE_MCS_RTS_REQUIRED_MSK |
-               RATE_MCS_HT_MSK | plcp;
+        return (ants << RATE_MCS_ANT_POS) | RATE_MCS_HT_MSK | plcp;
     };
     int idx = 0;
     if (mimo2) {
