@@ -2416,11 +2416,18 @@ iwm_awdl_ba_request(struct iwm_softc *sc)
         return 0;
     ++awdlBaCalls;
     awdlBaBlock = 1;
-    // A single attempt can land in the peer's doze window, so retry a bounded
-    // number of times instead of giving up after the first submit.
-    if (awdlBaAccepted || awdlBaAttempts >= 10)
-        return 0;
+    // S3: only negotiate while a transfer is actually feeding the peer. Idle
+    // attempts burned the whole retry budget before the first frame went out
+    // (BaAttempts=10, BaAnswers=0) and then older sessions had nothing left to
+    // retry with once data started.
     const uint64_t baNowUS = iwmAwdlTxUptimeUS();
+    const uint64_t lastData = awdlTx.lastData;
+    if (!lastData || baNowUS < lastData || baNowUS - lastData > 2000000)
+        return 0;
+    // Bound the rate (one per second) but not the count: a long transfer gets
+    // a fresh request every second until the peer answers.
+    if (awdlBaAccepted)
+        return 0;
     if (awdlBaNextTryUS > baNowUS)
         return 0;
     awdlBaBlock = 2;
