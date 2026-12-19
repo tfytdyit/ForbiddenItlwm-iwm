@@ -549,6 +549,7 @@ private:
     bool iwm_aw_sync_wait(uint64_t nowUS, uint64_t *waitUS, bool dozing = true);
     int  iwm_awdl_ba_request(struct iwm_softc *sc);
     int  iwm_awdl_ba_apply(struct iwm_softc *sc);
+    int  iwm_awdl_lq_apply(struct iwm_softc *sc);
     void iwm_aw_sync_publish();
     CTimeout *awdlTimer;
     struct task awdlTask;
@@ -581,6 +582,13 @@ private:
     // data. Needs the station MIMO_EN_MIMO2 flag; falls back to SISO MCS7 when
     // the firmware/NVM does not expose both TX chains.
     bool awdlMimo2x2 = false;
+    // S3 (-itlawdliwmlq): send a corrected LINK_QUALITY command to the AWDL
+    // monitor station after BA is armed, so the firmware has a nonzero
+    // agg_time_limit / agg_frame_cnt_limit (no rate-table switch, STA_RATE is
+    // NOT set on the data path). Kept separate from the failed aggfw attempt.
+    bool awdlLqEnable = false;
+    int awdlLqResult = -1;
+    uint32_t awdlLqSent = 0;
     // M2c probe (-itlawdliwmba): ask the peer for a Block Ack session on TID 0
     // before any data path change, so we learn whether it accepts at all.
     bool awdlBaEnabled = false, awdlBaTried = false, awdlBaAccepted = false;

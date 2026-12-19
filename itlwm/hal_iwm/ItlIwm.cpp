@@ -199,6 +199,9 @@ attach(IOPCIDevice *device)
             /* S2: 2x2 MIMO HT (MCS15) for AWDL unicast data. */
             awdlMimo2x2 = awdlHtEnabled &&
                 PE_parse_boot_argn("-itlawdliwm2x2", &argument, sizeof(argument));
+            /* S3: corrected LINK_QUALITY command for the AWDL monitor station. */
+            awdlLqEnable = awdlBaEnabled &&
+                PE_parse_boot_argn("-itlawdliwmlq", &argument, sizeof(argument));
             awdlAwSyncEnabled = awdlEnabled &&
                 PE_parse_boot_argn("-itlawdliwmawsync", &argument, sizeof(argument));
             /* Stall recovery: off by default. l3qua confirmed on the AC 9461 that it breaks
@@ -1848,6 +1851,8 @@ void ItlIwm::iwm_awdl_tick()
         (void)baResult;
         if (awdlBaEnabled && awdlBaAccepted && !awdlBaStaApplied)
             iwm_awdl_ba_apply(&com);
+        if (awdlLqEnable && awdlBaStaApplied && !awdlLqSent)
+            iwm_awdl_lq_apply(&com);
         const int result = iwm_awdl_tx_tick(&com, com.sc_awdl_channel, com.sc_awdl_addr);
         if (result) {
             iwm_awdl_fault(result);

@@ -2371,6 +2371,44 @@ iwm_awdl_ba_apply(struct iwm_softc *sc)
     return err;
 }
 
+// S3: send a corrected LINK_QUALITY command to the AWDL monitor station once BA
+// is armed. The firmware only aggregates when it has a nonzero agg_time_limit /
+// agg_frame_cnt_limit, and those are delivered by LQ. The earlier attempt
+// (-itlawdliwmaggfw) faulted the firmware; this one keeps the rate-table fields
+// strictly in-range and does NOT set STA_RATE on the data path, so the per-frame
+// rate_n_flags keeps driving the MCS.
+int ItlIwm::
+iwm_awdl_lq_apply(struct iwm_softc *sc)
+{
+    if (awdlLqSent || !awdlLqEnable || !awdlBaStaApplied)
+        return 0;
+    const uint8_t validAnt = iwm_fw_valid_tx_ant(sc);
+    if (!validAnt)
+        return 0;
+    const bool mimo2 = awdlMimo2x2 && (validAnt & IWM_ANT_AB) == IWM_ANT_AB;
+    struct iwm_lq_cmd lq{};
+    lq.sta_id = IWM_MONITOR_STA_ID;
+    lq.flags = LQ_FLAGS_COLOR_INC(0);             /* first colour */
+    lq.mimo_delim = 6;                             /* SISO primary fills 0..5 */
+    lq.single_stream_ant_msk = validAnt;
+    lq.dual_stream_ant_msk = mimo2 ? uint8_t(IWM_ANT_AB) : 0;
+    for (int i = 0; i < IWM_AC_NUM; i++)
+        lq.initial_rate_index[i] = 0;
+    lq.agg_time_limit = htole16(IWL_MVM_RS_AGG_TIME_LIMIT);
+    lq.agg_disable_start_th = IWL_MVM_RS_AGG_DISABLE_START;
+    lq.agg_frame_cnt_limit = LINK_QUAL_AGG_FRAME_LIMIT_DEF;
+    /* one legal HT20 SISO MCS7 entry in every retry slot; the data path does not
+     * use the table (STA_RATE is clear), so this only keeps the firmware happy. */
+    const uint32_t rate = (uint32_t(validAnt) << IWM_RATE_MCS_ANT_POS) |
+                          RATE_MCS_HT_MSK | IWL_RATE_HT_SISO_MCS_7_PLCP;
+    for (int i = 0; i < IWM_LQ_MAX_RETRY_NUM; i++)
+        lq.rs_table[i] = cpu_to_le32(rate);
+    lq.ss_params = 0;
+    awdlLqSent = 1;
+    awdlLqResult = iwl_mvm_send_lq_cmd(sc, &lq);
+    return awdlLqResult;
+}
+
 int ItlIwm::
 iwm_awdl_ba_request(struct iwm_softc *sc)
 {
@@ -2834,6 +2872,9 @@ iwm_awdl_tx_publish()
     root->setProperty("ITLAWDLIwmBaStaResult", awdlBaStaResult, 32);
     root->setProperty("ITLAWDLIwmMimo2x2", awdlMimo2x2);
     root->setProperty("ITLAWDLIwmValidTxAnt", uint32_t(iwm_fw_valid_tx_ant(&com)), 32);
+    root->setProperty("ITLAWDLIwmAwdlLqEnable", awdlLqEnable);
+    root->setProperty("ITLAWDLIwmAwdlLqSent", awdlLqSent, 32);
+    root->setProperty("ITLAWDLIwmAwdlLqResult", uint32_t(awdlLqResult), 32);
     char baHex[3 * sizeof(awdlBaSample) + 1] = {};
     for (unsigned i = 0; i < awdlBaSampleLen && i < sizeof(awdlBaSample); ++i)
         snprintf(baHex + i * 3, 4, "%02x ", awdlBaSample[i]);
