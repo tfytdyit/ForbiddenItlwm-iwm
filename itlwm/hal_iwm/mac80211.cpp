@@ -2479,23 +2479,29 @@ iwm_awdl_lq_apply(struct iwm_softc *sc)
                 lq.rs_table[idx++] = cpu_to_le32(htRate(a, uint8_t(mcs), false));
         }
     }
-    /* legacy column: 54,48,36,... alternating antennas (retry 2 for the first
-     * two, 1 for the rest) until the 16 slots are filled. */
+    /* S8: legacy tail exactly like rs_build_rates_table() lays it out: the
+     * column starts at 36M (rs_ht_to_legacy[MCS5]), not 54M, toggles the
+     * antenna on every entry and then holds 6M alternating until the 16
+     * slots are full. For the MIMO2 layout the fill continues from where
+     * the secondary SISO column left the toggle (36M on antenna B).
+     * The firmware rate scale walks this table after an aggregate gets its
+     * first block ack; a non-canonical tail is the remaining difference
+     * from a stock LQ at that point. */
     static const int legacyIdx[] = {
-        IWL_RATE_54M_INDEX, IWL_RATE_48M_INDEX, IWL_RATE_36M_INDEX,
-        IWL_RATE_24M_INDEX, IWL_RATE_18M_INDEX, IWL_RATE_12M_INDEX,
-        IWL_RATE_9M_INDEX,  IWL_RATE_6M_INDEX,
+        IWL_RATE_36M_INDEX, IWL_RATE_24M_INDEX, IWL_RATE_18M_INDEX,
+        IWL_RATE_12M_INDEX, IWL_RATE_9M_INDEX,  IWL_RATE_6M_INDEX,
     };
-    for (unsigned k = 0; idx < IWM_LQ_MAX_RETRY_NUM && k < nitems(legacyIdx); ++k) {
-        const uint32_t plcp = iwl_rates[legacyIdx[k]].plcp;
-        for (int r = 0; r < (k < 2 ? 2 : 1) && idx < IWM_LQ_MAX_RETRY_NUM; ++r) {
-            const uint8_t ant = (bothAnt && ((idx + r) & 1)) ? b : a;
-            lq.rs_table[idx++] = cpu_to_le32((uint32_t(ant) << RATE_MCS_ANT_POS) | plcp);
-        }
+    uint8_t legAnt = mimo2 ? b : a;
+    for (unsigned k = 0; idx < IWM_LQ_MAX_RETRY_NUM; ++k) {
+        const uint32_t plcp = iwl_rates[legacyIdx[k < nitems(legacyIdx) ? k : nitems(legacyIdx) - 1]].plcp;
+        const uint8_t ant = bothAnt ? legAnt : a;
+        lq.rs_table[idx++] = cpu_to_le32((uint32_t(ant) << RATE_MCS_ANT_POS) | plcp);
+        legAnt = (legAnt == a) ? b : a;
     }
-    while (idx < IWM_LQ_MAX_RETRY_NUM)
-        lq.rs_table[idx++] = lq.rs_table[IWM_LQ_MAX_RETRY_NUM - 1];
-    lq.ss_params = 0;
+    /* Same ss_params marker a stock rs_fill_lq_cmd() sends when the
+     * firmware advertises the LQ_SS_PARAMS API (no STBC/BFER here). */
+    lq.ss_params = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_LQ_SS_PARAMS)
+        ? cpu_to_le32(LQ_SS_PARAMS_VALID) : 0;
     awdlLqSent = 1;
     awdlLqResult = iwl_mvm_send_lq_cmd(sc, &lq);
     return awdlLqResult;
@@ -3035,6 +3041,7 @@ iwm_awdl_tx_publish()
     root->setProperty("ITLAWDLIwmStaLink", awdlStaLink);
     root->setProperty("ITLAWDLIwmAwdlLqSent", awdlLqSent, 32);
     root->setProperty("ITLAWDLIwmAwdlLqResult", uint32_t(awdlLqResult), 32);
+    root->setProperty("ITLAWDLIwmUcodeLqSs", uint32_t(isset(com.sc_ucode_api, IWM_UCODE_TLV_API_LQ_SS_PARAMS) ? 1 : 0), 32);
     char baHex[3 * sizeof(awdlBaSample) + 1] = {};
     for (unsigned i = 0; i < awdlBaSampleLen && i < sizeof(awdlBaSample); ++i)
         snprintf(baHex + i * 3, 4, "%02x ", awdlBaSample[i]);
