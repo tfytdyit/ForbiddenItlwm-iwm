@@ -513,6 +513,19 @@ private:
         uint32_t lastDataRate = 0, lastAggRunRate = 0;
         // S14: aggregate rate format counts (HT MCS vs legacy fallback).
         uint32_t aggRateHt = 0, aggRateLegacy = 0, aggRateVht = 0, aggRateOther = 0;
+        // S23: single-frame (non-aggregate tx response) rate distribution.
+        // The reported rate is the firmware's tx_resp.initial_rate (rate_n_flags
+        // encoding). Group/sync data frames land in the same queue, so the
+        // histogram also shows how many legacy-6M frames are just sync traffic.
+        uint32_t sglCount = 0;
+        uint32_t sglHtSiso = 0, sglHtMimo = 0, sglHtMcs7 = 0, sglHtMcs15 = 0, sglHtOther = 0;
+        uint32_t sglVht = 0;
+        uint32_t sglLegacy = 0, sglLegacyOther = 0;
+        uint32_t sglLegacy6 = 0, sglLegacy9 = 0, sglLegacy12 = 0, sglLegacy18 = 0;
+        uint32_t sglLegacy24 = 0, sglLegacy36 = 0, sglLegacy48 = 0, sglLegacy54 = 0;
+        // tx_resp.wireless_media_time (us) sums: single-frame responses vs
+        // multi-frame runs, to see how much air time each class consumes.
+        uint32_t sglMediaUS = 0, aggMediaUS = 0;
         uint32_t queueConflict = 0; // setup refused because the AP link owns the queue
     } awdlTx;
 #endif

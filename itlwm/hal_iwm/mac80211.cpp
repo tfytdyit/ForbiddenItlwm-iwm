@@ -2851,6 +2851,12 @@ iwm_awdl_tx_complete(struct iwm_softc *sc, struct iwm_tx_resp *response, uint8_t
     const uint32_t status = le16toh(iwl_mvm_get_agg_status(sc, response)->status) & IWM_TX_STATUS_MSK;
     const bool ok = status == IWM_TX_STATUS_SUCCESS || status == IWM_TX_STATUS_DIRECT_DONE;
     awdlTx.lastStatus = status;
+    // S23: air-time split from the firmware's own report (us).
+    const uint32_t mediaUS = le16toh(response->wireless_media_time);
+    if (aggRun > 1)
+        awdlTx.aggMediaUS += mediaUS;
+    else
+        awdlTx.sglMediaUS += mediaUS;
     while (ring.tail != next) {
         const int slot = ring.tail;
         auto &entry = ring.data[slot];
@@ -2863,6 +2869,39 @@ iwm_awdl_tx_complete(struct iwm_softc *sc, struct iwm_tx_resp *response, uint8_t
         } else if (ieee80211_is_data(entry.fc)) {
             if (ok)
                 awdlTx.lastDataRate = txRate;
+            // S23: single-frame completion rate histogram. aggRun > 1 is
+            // already tallied above by the aggregate counters.
+            if (aggRun == 1) {
+                ++awdlTx.sglCount;
+                if (txRate & RATE_MCS_HT_MSK) {
+                    const uint32_t mcs = txRate & RATE_HT_MCS_INDEX_MSK;
+                    if (mcs == 15)
+                        ++awdlTx.sglHtMcs15;
+                    else if (mcs == 7)
+                        ++awdlTx.sglHtMcs7;
+                    else
+                        ++awdlTx.sglHtOther;
+                    if (mcs >= 8)
+                        ++awdlTx.sglHtMimo;
+                    else
+                        ++awdlTx.sglHtSiso;
+                } else if (txRate & RATE_MCS_VHT_MSK) {
+                    ++awdlTx.sglVht;
+                } else {
+                    ++awdlTx.sglLegacy;
+                    switch (txRate & RATE_LEGACY_RATE_MSK) {
+                    case IWL_RATE_6M_PLCP:  ++awdlTx.sglLegacy6;  break;
+                    case IWL_RATE_9M_PLCP:  ++awdlTx.sglLegacy9;  break;
+                    case IWL_RATE_12M_PLCP: ++awdlTx.sglLegacy12; break;
+                    case IWL_RATE_18M_PLCP: ++awdlTx.sglLegacy18; break;
+                    case IWL_RATE_24M_PLCP: ++awdlTx.sglLegacy24; break;
+                    case IWL_RATE_36M_PLCP: ++awdlTx.sglLegacy36; break;
+                    case IWL_RATE_48M_PLCP: ++awdlTx.sglLegacy48; break;
+                    case IWL_RATE_54M_PLCP: ++awdlTx.sglLegacy54; break;
+                    default:                ++awdlTx.sglLegacyOther; break;
+                    }
+                }
+            }
             ++(ok ? awdlTx.dataOK : awdlTx.dataFailed);
         } else {
             ++(ok ? awdlTx.ok : awdlTx.failed);
@@ -3228,6 +3267,25 @@ iwm_awdl_tx_publish()
     root->setProperty("ITLAWDLIwmTxAggRateLegacy", awdlTx.aggRateLegacy, 32);
     root->setProperty("ITLAWDLIwmTxAggRateVht", awdlTx.aggRateVht, 32);
     root->setProperty("ITLAWDLIwmTxAggRateOther", awdlTx.aggRateOther, 32);
+    root->setProperty("ITLAWDLIwmTxSglCount", awdlTx.sglCount, 32);
+    root->setProperty("ITLAWDLIwmTxSglHtSiso", awdlTx.sglHtSiso, 32);
+    root->setProperty("ITLAWDLIwmTxSglHtMimo", awdlTx.sglHtMimo, 32);
+    root->setProperty("ITLAWDLIwmTxSglHtMcs7", awdlTx.sglHtMcs7, 32);
+    root->setProperty("ITLAWDLIwmTxSglHtMcs15", awdlTx.sglHtMcs15, 32);
+    root->setProperty("ITLAWDLIwmTxSglHtOther", awdlTx.sglHtOther, 32);
+    root->setProperty("ITLAWDLIwmTxSglVht", awdlTx.sglVht, 32);
+    root->setProperty("ITLAWDLIwmTxSglLegacy", awdlTx.sglLegacy, 32);
+    root->setProperty("ITLAWDLIwmTxSglLegacy6", awdlTx.sglLegacy6, 32);
+    root->setProperty("ITLAWDLIwmTxSglLegacy9", awdlTx.sglLegacy9, 32);
+    root->setProperty("ITLAWDLIwmTxSglLegacy12", awdlTx.sglLegacy12, 32);
+    root->setProperty("ITLAWDLIwmTxSglLegacy18", awdlTx.sglLegacy18, 32);
+    root->setProperty("ITLAWDLIwmTxSglLegacy24", awdlTx.sglLegacy24, 32);
+    root->setProperty("ITLAWDLIwmTxSglLegacy36", awdlTx.sglLegacy36, 32);
+    root->setProperty("ITLAWDLIwmTxSglLegacy48", awdlTx.sglLegacy48, 32);
+    root->setProperty("ITLAWDLIwmTxSglLegacy54", awdlTx.sglLegacy54, 32);
+    root->setProperty("ITLAWDLIwmTxSglLegacyOther", awdlTx.sglLegacyOther, 32);
+    root->setProperty("ITLAWDLIwmTxSglMediaUS", awdlTx.sglMediaUS, 32);
+    root->setProperty("ITLAWDLIwmTxAggMediaUS", awdlTx.aggMediaUS, 32);
     root->setProperty("ITLAWDLIwmBaAnsTid", uint32_t(awdlBaAnsTid), 32);
     root->setProperty("ITLAWDLIwmBaAnsWindow", uint32_t(awdlBaAnsWindow), 32);
     root->setProperty("ITLAWDLIwmTxWindowLimit", uint32_t(kIwmAwdlTxWindow), 32);
