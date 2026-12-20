@@ -1851,6 +1851,17 @@ void ItlIwm::iwm_awdl_tick()
     }
     if (awdlTxEnabled && awdlBound) {
         const uint64_t txNow = now;
+        // S14 diagnostics: timestamps of the last BA acceptance and DELBA so a
+        // quick DELBA after an answer can be told apart from a long healthy run.
+        if (awdlBaAccepted != awdlBaAcceptedLast) {
+            if (awdlBaAccepted)
+                awdlBaLastAcceptUS = txNow;
+            awdlBaAcceptedLast = awdlBaAccepted;
+        }
+        if (awdlDelbaSeen != awdlDelbaSeenLast) {
+            awdlDelbaLastUS = txNow;
+            awdlDelbaSeenLast = awdlDelbaSeen;
+        }
         // S13: once a fallback transfer goes idle for 5 s, let a later transfer
         // try Block Ack again from a clean retry budget.
         if (awdlBaSuppressed) {
@@ -1860,23 +1871,37 @@ void ItlIwm::iwm_awdl_tick()
                 awdlBaSuppressed = false;
                 awdlDelbaRecoveries = 0;
                 awdlBaSuppressResetUS = 0;
+                awdlDelbaAckedBase = awdlTx.aggBaAcked;
             }
         }
-        // S13: the peer sent DELBA for our TX TID 7. The old aggregate queue
+        // S13/S14: the peer sent DELBA for our TX TID 7. The old aggregate queue
         // head is still an A-MPDU the firmware keeps retrying; tear the TX
-        // queues/station down and rebuild them at SSN 0 so traffic falls back
-        // to single frames at once, then negotiate BA again after 1 s. After
-        // three DELBA-triggered restarts in one transfer, stay on single frames
-        // until data has been idle for 5 s instead of thrashing the session.
+        // queues/station down and rebuild them so traffic falls back to single
+        // frames at once, then negotiate BA again after 1 s. After three DELBA
+        // recoveries without appreciable progress stay on single frames until
+        // data has been idle for 5 s; a recovery that actually delivered
+        // aggregates resets the budget so a long transfer is not stuck single.
         if (awdlBaDelbaPending && awdlTx.ready && !awdlBusy && !awdlBlocked && !dmaDetaching) {
             awdlBaDelbaPending = false;
+            if (awdlTx.aggBaAcked >= awdlDelbaAckedBase + 64)
+                awdlDelbaRecoveries = 0;
+            awdlDelbaAckedBase = awdlTx.aggBaAcked;
             const bool allowBa = awdlDelbaRecoveries < 3;
             ++awdlDelbaRecoveries;
             if (!allowBa) {
                 awdlBaSuppressed = true;
                 awdlBaSuppressResetUS = txNow + 5000000ULL;
             }
+            // S14: keep the peer-visible sequence space continuous across the
+            // queue rebuild. tx_teardown resets the counters for a fresh AWDL
+            // bind; for a mid-transfer DELBA we save/restore them and recreate
+            // both SCD queues at the current SSN, so header seq, TFD slot and
+            // SCD SSN stay aligned without resetting the peer's duplicate state.
+            const unsigned keepDataSeq = awdlDataSeq;
+            const unsigned keepActionSeq = awdlActionSeq;
             int result = iwm_awdl_tx_teardown(&com);
+            awdlDataSeq = keepDataSeq;
+            awdlActionSeq = keepActionSeq;
             if (!result)
                 result = iwm_awdl_tx_setup(&com, awdlMacIdColor);
             if (result) {

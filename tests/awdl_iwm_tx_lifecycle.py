@@ -30,7 +30,8 @@ program = r'''
 enum { IWM_TX_RING_COUNT = 256, kIwmAwdlTxQueue = 2, kIwmAwdlActionQueue = 9, IWM_MONITOR_STA_ID = 2,
        IWM_MAX_TID_COUNT = 8, kAwdlBaTid = 7, IWM_SCD_CFG_DISABLE_QUEUE = 0, IWM_SCD_QUEUE_CFG = 29,
        IWM_REMOVE_STA = 25, IWM_TX_STATUS_SUCCESS = 1, IWM_TX_STATUS_DIRECT_DONE = 2,
-       IWM_TX_STATUS_MSK = 0xff, Flush = 1, Reset = 3 };
+       IWM_TX_STATUS_MSK = 0xff, Flush = 1, Reset = 3,
+       RATE_MCS_HT_MSK = 1 << 8, RATE_MCS_CCK_MSK = 1 << 9, RATE_MCS_VHT_MSK = 1 << 26 };
 struct iwm_scd_txq_cfg_cmd { uint8_t scd_queue, enable, sta_id, tid; };
 struct iwm_rm_sta_cmd { uint8_t sta_id; };
 struct iwm_tx_data { bool m = false; uint16_t fc = 0; };
@@ -63,6 +64,7 @@ public:
         uint32_t lastStatus = 0, noStatus = 0, ok = 0, failed = 0, dataOK = 0, dataFailed = 0;
         uint32_t aggRuns = 0, aggFrames = 0, aggMax = 0;
         uint32_t lastDataRate = 0, lastAggRunRate = 0;
+        uint32_t aggRateHt = 0, aggRateLegacy = 0, aggRateVht = 0, aggRateOther = 0;
         uint32_t aggBaLastStaId = 0, aggBaLastTid = 0, aggBaLastFlow = 0, aggBaLastReducedTxp = 0;
     } awdlTx;
     uint64_t awdlLastCompleteUS = 0, awdlBaHoldUntilUS = 123;

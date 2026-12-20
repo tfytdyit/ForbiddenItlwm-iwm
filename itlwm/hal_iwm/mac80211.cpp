@@ -2254,15 +2254,22 @@ iwm_awdl_tx_setup(struct iwm_softc *sc, uint32_t macIdAndColor)
     // An aggregation queue has to be created as one: TID 7 with aggregate set.
     // With IWM_MAX_TID_COUNT and agg 0 the firmware has no TID to build an
     // A-MPDU from; on the monitor queue (2) it never aggregates at all.
+    // S14: after a DELBA recovery the sequence space continues (the peer's
+    // duplicate detection and RX scoreboard still remember the old numbers);
+    // start the rebuilt SCD queues at the current counters so slot, SSN and
+    // stamped header sequence stay identical. A fresh AWDL bind resets the
+    // counters in iwm_awdl_tx_reset() and therefore still starts at 0.
+    const int dataSsn = int(awdlDataSeq & 0x0fff);
+    const int actionSsn = int(awdlActionSeq & 0x0fff);
     const int queueTid = awdlBaEnabled ? kAwdlBaTid : IWM_MAX_TID_COUNT;
     const int queueAgg = awdlBaEnabled ? 1 : 0;
     const int queueErr = iwm_enable_txq(sc, IWM_MONITOR_STA_ID, kIwmAwdlTxQueue,
-                                       IWM_TX_FIFO_BE, 0, queueTid, queueAgg);
+                                       IWM_TX_FIFO_BE, dataSsn, queueTid, queueAgg);
     // S5: the Action queue (non-aggregate, plain management TID) exists from
     // the start so BA acceptance only has to switch the qid selection over.
     const int actionErr = queueErr ? queueErr :
         iwm_enable_txq(sc, IWM_MONITOR_STA_ID, kIwmAwdlActionQueue,
-                       IWM_TX_FIFO_BE, 0, IWM_MAX_TID_COUNT, 0);
+                       IWM_TX_FIFO_BE, actionSsn, IWM_MAX_TID_COUNT, 0);
     if (epoch == awdlEpoch && generation == sc->sc_generation && !dmaDetaching)
         iwm_nic_unlock(sc);
     if (!live())
@@ -2396,6 +2403,8 @@ iwm_awdl_ba_apply(struct iwm_softc *sc)
 {
     if (awdlBaStaApplied)
         return 0;
+    ++awdlBaApplyCalls;
+    awdlBaLastApplyUS = iwmAwdlTxUptimeUS();
     // S5: anchor the sequence counter to the aggregate queue's next TFD slot.
     // Submissions were held from the ADDBA request until now, so the slot
     // predicted in the request is still the one the next data frame gets.
@@ -2430,8 +2439,12 @@ iwm_awdl_ba_apply(struct iwm_softc *sc)
     const int err = iwm_send_cmd_pdu_status(sc, IWM_ADD_STA,
         haveStaType ? sizeof(cmd) : sizeof(struct iwm_add_sta_cmd_v7), &cmd, &status);
     awdlBaStaResult = err ? uint32_t(err) : status;
-    if (!err && (status & IWM_ADD_STA_STATUS_MASK) == IWM_ADD_STA_SUCCESS)
+    if (!err && (status & IWM_ADD_STA_STATUS_MASK) == IWM_ADD_STA_SUCCESS) {
         awdlBaStaApplied = true;
+        ++awdlBaApplyOK;
+    } else {
+        ++awdlBaApplyErr;
+    }
     return err;
 }
 
@@ -2525,7 +2538,12 @@ iwm_awdl_lq_apply(struct iwm_softc *sc)
     lq.ss_params = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_LQ_SS_PARAMS)
         ? cpu_to_le32(LQ_SS_PARAMS_VALID) : 0;
     awdlLqSent = 1;
+    ++awdlLqApplyCalls;
+    awdlLqLastApplyUS = iwmAwdlTxUptimeUS();
     awdlLqResult = iwl_mvm_send_lq_cmd(sc, &lq);
+    awdlLqLastResult = awdlLqResult;
+    if (awdlLqResult)
+        ++awdlLqApplyErr;
     return awdlLqResult;
 }
 
@@ -2626,7 +2644,14 @@ iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
     // aggregate queue carries nothing but data (slot index stays == seq mod 256).
     const bool actionQueue = awdlBaAccepted && kind == ItlAWDL::IwmTxFrame::Action;
     auto &ring = sc->txq[actionQueue ? kIwmAwdlActionQueue : kIwmAwdlTxQueue];
-    if (ring.queued >= kIwmAwdlTxWindow) {
+    // S14: the peer's ADDBA response advertised its RX reorder buffer (64).
+    // Filling the local 192-frame ring can put more MPDUs in flight than the
+    // peer can hold; frames beyond its scoreboard are dropped and the BA
+    // session eventually times out with DELBA. Cap the aggregate queue at the
+    // negotiated window while BA is active.
+    const unsigned txLimit = (!actionQueue && awdlBaAccepted && awdlBaAnsWindow > 0 &&
+        awdlBaAnsWindow < unsigned(kIwmAwdlTxWindow)) ? awdlBaAnsWindow : unsigned(kIwmAwdlTxWindow);
+    if (ring.queued >= txLimit) {
         mbuf_freem(packet);
         return ENOBUFS;
     }
@@ -2723,6 +2748,12 @@ iwm_awdl_tx_complete(struct iwm_softc *sc, struct iwm_tx_resp *response, uint8_t
         if ((uint32_t)aggRun > awdlTx.aggMax)
             awdlTx.aggMax = (uint32_t)aggRun;
         awdlTx.lastAggRunRate = txRate;
+        if (txRate & RATE_MCS_HT_MSK)
+            ++awdlTx.aggRateHt;
+        else if (txRate & RATE_MCS_VHT_MSK)
+            ++awdlTx.aggRateVht;
+        else
+            ++awdlTx.aggRateLegacy;
     }
 
     const uint32_t status = le16toh(iwl_mvm_get_agg_status(sc, response)->status) & IWM_TX_STATUS_MSK;
@@ -3005,7 +3036,9 @@ iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
     // D8: push up to 32 frames per 2 ms tick so the firmware always has a batch
     // waiting when it starts an A-MPDU (AGG_START). With only 8 it drained each
     // frame before the next arrived and the Ba session never aggregated.
-    for (unsigned sent = 0; sent < 32 && ring.queued < kIwmAwdlTxWindow; ++sent) {
+    const unsigned txLimit = (awdlBaAccepted && awdlBaAnsWindow > 0 &&
+        awdlBaAnsWindow < unsigned(kIwmAwdlTxWindow)) ? awdlBaAnsWindow : unsigned(kIwmAwdlTxWindow);
+    for (unsigned sent = 0; sent < 32 && ring.queued < txLimit; ++sent) {
         mbuf_t packet = nullptr;
         const auto built = itlAWDLBuildTransmit(getController(), &packet);
         if (built != kIOReturnSuccess || !packet) {
@@ -3101,8 +3134,29 @@ iwm_awdl_tx_publish()
     root->setProperty("ITLAWDLIwmTxAggBaReducedTxp", awdlTx.aggBaLastReducedTxp, 32);
     root->setProperty("ITLAWDLIwmTxLastDataRate", awdlTx.lastDataRate, 32);
     root->setProperty("ITLAWDLIwmTxLastAggRunRate", awdlTx.lastAggRunRate, 32);
+    root->setProperty("ITLAWDLIwmTxAggRateHt", awdlTx.aggRateHt, 32);
+    root->setProperty("ITLAWDLIwmTxAggRateLegacy", awdlTx.aggRateLegacy, 32);
+    root->setProperty("ITLAWDLIwmTxAggRateVht", awdlTx.aggRateVht, 32);
+    root->setProperty("ITLAWDLIwmTxAggRateOther", awdlTx.aggRateOther, 32);
     root->setProperty("ITLAWDLIwmBaAnsTid", uint32_t(awdlBaAnsTid), 32);
     root->setProperty("ITLAWDLIwmBaAnsWindow", uint32_t(awdlBaAnsWindow), 32);
+    root->setProperty("ITLAWDLIwmTxWindowLimit", uint32_t(
+        (awdlBaAccepted && awdlBaAnsWindow > 0 && awdlBaAnsWindow < kIwmAwdlTxWindow) ?
+        awdlBaAnsWindow : kIwmAwdlTxWindow), 32);
+    root->setProperty("ITLAWDLIwmBaApplyCalls", awdlBaApplyCalls, 32);
+    root->setProperty("ITLAWDLIwmBaApplyOK", awdlBaApplyOK, 32);
+    root->setProperty("ITLAWDLIwmBaApplyErr", awdlBaApplyErr, 32);
+    root->setProperty("ITLAWDLIwmAwdlLqApplyCalls", awdlLqApplyCalls, 32);
+    root->setProperty("ITLAWDLIwmAwdlLqApplyErr", awdlLqApplyErr, 32);
+    root->setProperty("ITLAWDLIwmAwdlLqLastResult", int32_t(awdlLqLastResult), 32);
+    root->setProperty("ITLAWDLIwmBaAcceptAgeMS", awdlBaLastAcceptUS ?
+        uint32_t((txNowUS - awdlBaLastAcceptUS) / 1000) : 0xffffffffu, 32);
+    root->setProperty("ITLAWDLIwmDelbaAgeMS", awdlDelbaLastUS ?
+        uint32_t((txNowUS - awdlDelbaLastUS) / 1000) : 0xffffffffu, 32);
+    root->setProperty("ITLAWDLIwmBaApplyAgeMS", awdlBaLastApplyUS ?
+        uint32_t((txNowUS - awdlBaLastApplyUS) / 1000) : 0xffffffffu, 32);
+    root->setProperty("ITLAWDLIwmAwdlLqApplyAgeMS", awdlLqLastApplyUS ?
+        uint32_t((txNowUS - awdlLqLastApplyUS) / 1000) : 0xffffffffu, 32);
     root->setProperty("ITLAWDLIwmBaAnsImmediate", awdlBaAnsImmediate);
     root->setProperty("ITLAWDLIwmBaAnsAmsdu", awdlBaAnsAmsdu);
     root->setProperty("ITLAWDLIwmBaStaApplied", awdlBaStaApplied);

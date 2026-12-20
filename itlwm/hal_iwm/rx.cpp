@@ -223,7 +223,7 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
             awdlBaAnsToken = baAnswer.token;
             awdlBaTokenMatched = awdlBaAnsToken == awdlBaReqToken;
             awdlBaAnsTid = baAnswer.tid;
-            awdlBaAnsWindow = baAnswer.window;
+            awdlBaAnsWindow = baAnswer.window ? baAnswer.window : 1;
             awdlBaAnsImmediate = baAnswer.immediate;
             awdlBaAnsAmsdu = baAnswer.amsdu;
             awdlBaAccepted = awdlBaTokenMatched && baAnswer.tid == 7 &&
@@ -290,7 +290,7 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
             awdlBaAnsToken = answer.token;
             awdlBaTokenMatched = awdlBaAnsToken == awdlBaReqToken;
             awdlBaAnsTid = answer.tid;
-            awdlBaAnsWindow = answer.window;
+            awdlBaAnsWindow = answer.window ? answer.window : 1;
             awdlBaAnsImmediate = answer.immediate;
             awdlBaAnsAmsdu = answer.amsdu;
             awdlBaAccepted = awdlBaTokenMatched && answer.tid == 7 &&

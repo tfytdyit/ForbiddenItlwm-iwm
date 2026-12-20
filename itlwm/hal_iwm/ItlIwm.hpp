@@ -510,6 +510,8 @@ private:
         // refers to, and the PHY rate of the last completed data frame / aggregate.
         uint32_t aggBaLastStaId = 0, aggBaLastTid = 0, aggBaLastFlow = 0, aggBaLastReducedTxp = 0;
         uint32_t lastDataRate = 0, lastAggRunRate = 0;
+        // S14: aggregate rate format counts (HT MCS vs legacy fallback).
+        uint32_t aggRateHt = 0, aggRateLegacy = 0, aggRateVht = 0, aggRateOther = 0;
         uint32_t queueConflict = 0; // setup refused because the AP link owns the queue
     } awdlTx;
 #endif
@@ -632,6 +634,18 @@ private:
     bool awdlBaSuppressed = false;
     uint64_t awdlBaSuppressResetUS = 0;
     uint64_t awdlBaNextTryUS = 0;
+    // S14: if a recovered BA session actually moves data, give the next DELBA a
+    // fresh retry budget instead of letting occasional session repairs consume
+    // the whole transfer's budget. Also record apply/accept/DELBA timestamps so
+    // post-mortem can tell an immediate DELBA from a long healthy run.
+    uint32_t awdlDelbaAckedBase = 0;
+    uint32_t awdlBaApplyCalls = 0, awdlBaApplyOK = 0, awdlBaApplyErr = 0;
+    uint32_t awdlLqApplyCalls = 0, awdlLqApplyErr = 0;
+    int awdlLqLastResult = -1;
+    uint64_t awdlBaLastAcceptUS = 0, awdlDelbaLastUS = 0;
+    uint64_t awdlBaLastApplyUS = 0, awdlLqLastApplyUS = 0;
+    bool awdlBaAcceptedLast = false;
+    uint32_t awdlDelbaSeenLast = 0;
     uint32_t awdlMacIdColor = 0, awdlBaStaResult = 0;
     bool awdlBaStaApplied = false;
     int awdlBaLastErr = 0;
