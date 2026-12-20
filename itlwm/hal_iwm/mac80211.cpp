@@ -2574,16 +2574,19 @@ iwm_awdl_ba_request(struct iwm_softc *sc)
     // (BaAttempts=10, BaAnswers=0) and then older sessions had nothing left to
     // retry with once data started.
     const uint64_t baNowUS = iwmAwdlTxUptimeUS();
-    // S18: anchor the ADDBA request on bulk-transfer activity (>=500-byte data
-    // frames), not on any data frame. S17 negotiated BA at seq 77 during the
-    // AirDrop handshake, but the firmware only started aggregating at seq 1296,
-    // so the A-MPDU ran 1219 sequences past the peer's 64-frame BA window and
-    // every BA bitmap came back 0 (0 ACK, then th=8 killed aggregation). Asking
-    // only while a real transfer is feeding the peer starts the session in the
-    // transfer proper, where the firmware begins aggregating ~60 frames later -
-    // inside the peer's window.
+    // S18/S19: anchor the ADDBA request on bulk-transfer activity, not on any
+    // data frame. S17 negotiated BA at seq 77 during the AirDrop handshake and
+    // the firmware only aggregated at seq 1296 - 1219 past the peer's 64-frame
+    // BA window, so every bitmap came back 0. S18 (big-frame gate) aligned the
+    // aggregate (seq==SSN==259, 50 past anchor 209, inside the window, 41% ACK)
+    // but the handshake's own >=500-byte TLS frames still triggered the session
+    // there: 30 runs burned the th=8 budget before send-start and the real
+    // transfer ran single-frame. S19 additionally requires a deep aggregate
+    // queue (>= 32 frames), which only a real file transfer sustains.
     const uint64_t lastBig = awdlBigTxUS;
     if (!lastBig || baNowUS < lastBig || baNowUS - lastBig > 2000000)
+        return 0;
+    if (sc->txq[kIwmAwdlTxQueue].queued < 32)
         return 0;
     // Bound the rate (one per second) but not the count: a long transfer gets
     // a fresh request every second until the peer answers.
