@@ -2494,7 +2494,12 @@ iwm_awdl_lq_apply(struct iwm_softc *sc)
     // S8 (gate 3): small aggregates <= 4 frames were acked 31/45 before the
     // gate locked aggregation out. This boot isolates the two knobs: same
     // 8-MPDU cap as S11, gate back to 3.
-    lq.agg_disable_start_th = 3;
+    // S17: raise the gate from 3 to 8. S15 aggregated fine (18 runs, 71% ACK)
+    // but three zero-ACK BA notifications hit th=3 and locked aggregation out
+    // for the whole transfer; S16 (single-stream MCS7) only made it 0/9. Keep
+    // 2x2, give the firmware room to ride through a few bad runs without the
+    // S10/S11 th=0xff runaway (0 ACK + firmware fault / 192-frame stall).
+    lq.agg_disable_start_th = 8;
     lq.agg_frame_cnt_limit = 8;
     // S3c: build the rate table the way rs_build_rates_table() lays it out
     // (primary column, secondary column, then legacy), instead of repeating one
@@ -2698,15 +2703,12 @@ iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
     const uint8_t preferred = awdl2GHz && !iwm_coex_is_shared_ant_avail(sc)
         ? sc->non_shared_ant : 0;
     const uint8_t validAnt = iwm_fw_valid_tx_ant(sc);
-    // S16: aggregated A-MPDUs stay single-stream. S15 proved the firmware
-    // drives the aggregate queue at HT MCS15 2x2 (0xc10f) while single frames
-    // complete at a stable legacy rate; the 2x2 aggregate dropped ~29% of its
-    // frames and three zero-ACK BA notifications tripped agg_disable_start_th=3
-    // to stop aggregation for the rest of the transfer. Send aggregates on one
-    // antenna so iwm_tx uses MCS7 SISO instead of MCS15 2x2.
-    const bool ampdu = awdlBaEnabled && awdlBaAccepted &&
-        kind == ItlAWDL::IwmTxFrame::UnicastData;
-    const bool awdlMimo = awdlMimo2x2 && kind == ItlAWDL::IwmTxFrame::UnicastData && !ampdu &&
+    // S17: revert S16's single-stream aggregates (S16 gave 3 runs / 9 frames /
+    // 0 ACK at 1.93 MB/s, worse than S15's 71% at MCS15 2x2). The MCS rate is
+    // not the lever; S15's 2x2 aggregate was the best ACK baseline. The real
+    // gate was agg_disable_start_th=3 stopping aggregation after 3 zero-ACK
+    // BA notifications, so S17 keeps 2x2 and raises the gate to 8.
+    const bool awdlMimo = awdlMimo2x2 && kind == ItlAWDL::IwmTxFrame::UnicastData &&
         (validAnt & IWM_ANT_AB) == IWM_ANT_AB;
     const uint8_t antenna = awdlMimo ? uint8_t(IWM_ANT_AB) :
         ItlAWDL::iwmTxAntenna(validAnt, preferred);
@@ -2727,6 +2729,8 @@ iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
     // HT only applies to bulk data; action frames stay at 6 Mbps so the peer's
     // window arithmetic keeps seeing them at a predictable duration.
     const bool ht = awdlHtEnabled && kind == ItlAWDL::IwmTxFrame::UnicastData;
+    const bool ampdu = awdlBaEnabled && awdlBaAccepted &&
+        kind == ItlAWDL::IwmTxFrame::UnicastData;
     const int err = iwm_tx(sc, packet, node, awdlTxVo && kind != ItlAWDL::IwmTxFrame::Action
         ? EDCA_AC_VO : EDCA_AC_BE, rateIndex, antenna, 0, ampdu, ht);
     if (err) {
