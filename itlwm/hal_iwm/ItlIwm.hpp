@@ -500,6 +500,12 @@ private:
         uint32_t aggBaAcked = 0;// of those, acknowledged
         uint32_t aggBaMax = 0;  // largest txed in one BA notification
         uint64_t lastAggUS = 0; // S9: uptime of the latest BA notification
+        // S10: contents of the latest BA notification, to tell air loss from
+        // sequence-window mismatches (bitmap shows which slots of the window
+        // the peer actually acknowledged)
+        uint64_t aggBaLastBitmap = 0;
+        uint32_t aggBaLastSeqCtl = 0, aggBaLastSsn = 0;
+        uint32_t aggBaLastTxed = 0, aggBaLastDone = 0, aggBaZeroAcked = 0;
         uint32_t queueConflict = 0; // setup refused because the AP link owns the queue
     } awdlTx;
 #endif

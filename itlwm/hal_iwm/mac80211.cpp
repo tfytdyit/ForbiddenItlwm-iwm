@@ -2449,7 +2449,14 @@ iwm_awdl_lq_apply(struct iwm_softc *sc)
     for (int i = 0; i < IWM_AC_NUM; i++)
         lq.initial_rate_index[i] = 0;
     lq.agg_time_limit = htole16(IWL_MVM_RS_AGG_TIME_LIMIT);
-    lq.agg_disable_start_th = IWL_MVM_RS_AGG_DISABLE_START;
+    // S10: agg_disable_start_th is the TX try-count above which the firmware
+    // refuses to start an aggregate with a frame. iwlwifi's default of 3 was
+    // sized for a clean link; on the AWDL shared channel the retried frames of
+    // the first few aggregates quickly exceed it (and once the firmware stops
+    // aggregating it never starts again in that session - S8: 16 runs, S9: 5
+    // runs, then nothing for 200 s with the BA session still intact and no
+    // DELBA from the peer). Lift the gate so every frame may start an A-MPDU.
+    lq.agg_disable_start_th = 0xff;
     lq.agg_frame_cnt_limit = LINK_QUAL_AGG_FRAME_LIMIT_DEF;
     // S3c: build the rate table the way rs_build_rates_table() lays it out
     // (primary column, secondary column, then legacy), instead of repeating one
@@ -2763,6 +2770,13 @@ iwm_awdl_ba_notif(struct iwm_softc *sc, struct iwm_ba_notif *ba)
 {
     auto &ring = sc->txq[kIwmAwdlTxQueue];
     awdlTx.lastAggUS = iwmAwdlTxUptimeUS();
+    awdlTx.aggBaLastBitmap = le64toh(ba->bitmap);
+    awdlTx.aggBaLastSeqCtl = le16toh(ba->seq_ctl);
+    awdlTx.aggBaLastSsn = le16toh(ba->scd_ssn);
+    awdlTx.aggBaLastTxed = ba->txed;
+    awdlTx.aggBaLastDone = ba->txed_2_done;
+    if (ba->txed && !ba->txed_2_done)
+        ++awdlTx.aggBaZeroAcked;
     ++awdlTx.aggBaRuns;
     awdlTx.aggBaTxed += ba->txed;
     awdlTx.aggBaAcked += ba->txed_2_done;
@@ -3042,6 +3056,13 @@ iwm_awdl_tx_publish()
         aggAgeMS = aggNow > awdlTx.lastAggUS ? (aggNow - awdlTx.lastAggUS) / 1000 : 0;
     }
     root->setProperty("ITLAWDLIwmTxAggBaAgeMS", uint32_t(aggAgeMS), 32);
+    root->setProperty("ITLAWDLIwmTxAggBaBitmapLo", uint32_t(awdlTx.aggBaLastBitmap & 0xffffffffu), 32);
+    root->setProperty("ITLAWDLIwmTxAggBaBitmapHi", uint32_t(awdlTx.aggBaLastBitmap >> 32), 32);
+    root->setProperty("ITLAWDLIwmTxAggBaSeqCtl", awdlTx.aggBaLastSeqCtl, 32);
+    root->setProperty("ITLAWDLIwmTxAggBaSsn", awdlTx.aggBaLastSsn, 32);
+    root->setProperty("ITLAWDLIwmTxAggBaLastTxed", awdlTx.aggBaLastTxed, 32);
+    root->setProperty("ITLAWDLIwmTxAggBaLastDone", awdlTx.aggBaLastDone, 32);
+    root->setProperty("ITLAWDLIwmTxAggBaZeroAcked", awdlTx.aggBaZeroAcked, 32);
     root->setProperty("ITLAWDLIwmBaStaApplied", awdlBaStaApplied);
     root->setProperty("ITLAWDLIwmBaStaResult", awdlBaStaResult, 32);
     root->setProperty("ITLAWDLIwmMimo2x2", awdlMimo2x2);
