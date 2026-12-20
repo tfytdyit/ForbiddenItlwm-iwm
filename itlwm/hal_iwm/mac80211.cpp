@@ -2457,7 +2457,13 @@ iwm_awdl_lq_apply(struct iwm_softc *sc)
     // runs, then nothing for 200 s with the BA session still intact and no
     // DELBA from the peer). Lift the gate so every frame may start an A-MPDU.
     lq.agg_disable_start_th = 0xff;
-    lq.agg_frame_cnt_limit = LINK_QUAL_AGG_FRAME_LIMIT_DEF;
+    // S11: cap the A-MPDU at 8 MPDUs. With agg_disable_start_th lifted (S10)
+    // the firmware built aggregates of up to 40 MPDUs and the peer acked none
+    // of them (bitmap 0, 3 DELBAs, then a firmware fault), while S8 with the
+    // 3-try gate only ever made aggregates of <= 4 MPDUs and 69% of those got
+    // acked. Keep the gate lifted so aggregation is not locked out after the
+    // first failures, but keep the bursts short enough that the peer answers.
+    lq.agg_frame_cnt_limit = 8;
     // S3c: build the rate table the way rs_build_rates_table() lays it out
     // (primary column, secondary column, then legacy), instead of repeating one
     // entry: the firmware validates the columns split at mimo_delim.
