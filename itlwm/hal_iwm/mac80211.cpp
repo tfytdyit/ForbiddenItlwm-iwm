@@ -1601,6 +1601,16 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
             awdlTx.aggFrames += tx_resp->frame_count;
             if (tx_resp->frame_count > awdlTx.aggMax)
                 awdlTx.aggMax = tx_resp->frame_count;
+            const uint32_t txRate = le32toh(tx_resp->initial_rate);
+            awdlTx.lastAggRunRate = txRate;
+            if (txRate & RATE_MCS_HT_MSK)
+                ++awdlTx.aggRateHt;
+            else if (txRate & RATE_MCS_VHT_MSK)
+                ++awdlTx.aggRateVht;
+            else if (txRate)
+                ++awdlTx.aggRateLegacy;
+            else
+                ++awdlTx.aggRateOther;
         }
         return;
     }
@@ -2644,14 +2654,14 @@ iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
     // aggregate queue carries nothing but data (slot index stays == seq mod 256).
     const bool actionQueue = awdlBaAccepted && kind == ItlAWDL::IwmTxFrame::Action;
     auto &ring = sc->txq[actionQueue ? kIwmAwdlActionQueue : kIwmAwdlTxQueue];
-    // S14: the peer's ADDBA response advertised its RX reorder buffer (64).
-    // Filling the local 192-frame ring can put more MPDUs in flight than the
-    // peer can hold; frames beyond its scoreboard are dropped and the BA
-    // session eventually times out with DELBA. Cap the aggregate queue at the
-    // negotiated window while BA is active.
-    const unsigned txLimit = (!actionQueue && awdlBaAccepted && awdlBaAnsWindow > 0 &&
-        awdlBaAnsWindow < unsigned(kIwmAwdlTxWindow)) ? awdlBaAnsWindow : unsigned(kIwmAwdlTxWindow);
-    if (ring.queued >= txLimit) {
+    // S15: keep the full 192-frame local ring. S14 capped it to the peer's
+    // ADDBA window (64); with that shallow queue the firmware only built
+    // 2-frame A-MPDUs at legacy rate, all 3 attempts got 0 ACK and
+    // agg_disable_start_th=3 shut aggregation off for the rest of the
+    // transfer. The peer's BA scoreboard (not our queue depth) enforces its
+    // 64-frame reorder window; a deep backlog is what makes the firmware
+    // pick an HT aggregate rate.
+    if (ring.queued >= kIwmAwdlTxWindow) {
         mbuf_freem(packet);
         return ENOBUFS;
     }
@@ -3036,9 +3046,7 @@ iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
     // D8: push up to 32 frames per 2 ms tick so the firmware always has a batch
     // waiting when it starts an A-MPDU (AGG_START). With only 8 it drained each
     // frame before the next arrived and the Ba session never aggregated.
-    const unsigned txLimit = (awdlBaAccepted && awdlBaAnsWindow > 0 &&
-        awdlBaAnsWindow < unsigned(kIwmAwdlTxWindow)) ? awdlBaAnsWindow : unsigned(kIwmAwdlTxWindow);
-    for (unsigned sent = 0; sent < 32 && ring.queued < txLimit; ++sent) {
+    for (unsigned sent = 0; sent < 32 && ring.queued < kIwmAwdlTxWindow; ++sent) {
         mbuf_t packet = nullptr;
         const auto built = itlAWDLBuildTransmit(getController(), &packet);
         if (built != kIOReturnSuccess || !packet) {
@@ -3140,9 +3148,7 @@ iwm_awdl_tx_publish()
     root->setProperty("ITLAWDLIwmTxAggRateOther", awdlTx.aggRateOther, 32);
     root->setProperty("ITLAWDLIwmBaAnsTid", uint32_t(awdlBaAnsTid), 32);
     root->setProperty("ITLAWDLIwmBaAnsWindow", uint32_t(awdlBaAnsWindow), 32);
-    root->setProperty("ITLAWDLIwmTxWindowLimit", uint32_t(
-        (awdlBaAccepted && awdlBaAnsWindow > 0 && awdlBaAnsWindow < kIwmAwdlTxWindow) ?
-        awdlBaAnsWindow : kIwmAwdlTxWindow), 32);
+    root->setProperty("ITLAWDLIwmTxWindowLimit", uint32_t(kIwmAwdlTxWindow), 32);
     root->setProperty("ITLAWDLIwmBaApplyCalls", awdlBaApplyCalls, 32);
     root->setProperty("ITLAWDLIwmBaApplyOK", awdlBaApplyOK, 32);
     root->setProperty("ITLAWDLIwmBaApplyErr", awdlBaApplyErr, 32);
