@@ -661,6 +661,10 @@ private:
     uint64_t awdlAwSyncHeardUS = 0;
     uint64_t awdlBigTxUS = 0;
     uint64_t awdlBigRxUS = 0;
+    // S20: sliding window of the last 64 bulk (>=500-byte) frame submissions,
+    // used to tell a real file transfer apart from handshake TLS bursts.
+    uint64_t awdlBigFrameTS[64] = {};
+    unsigned awdlBigFrameIdx = 0;
     uint32_t awdlAwSyncSent = 0, awdlAwSyncDefer = 0, awdlAwSyncUnknown = 0;
     uint32_t awdlAwSyncLate = 0, awdlAwSyncReset = 0;
     uint8_t awdlRocTxChannel;

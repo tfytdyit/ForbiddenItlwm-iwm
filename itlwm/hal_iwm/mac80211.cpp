@@ -2588,6 +2588,16 @@ iwm_awdl_ba_request(struct iwm_softc *sc)
         return 0;
     if (sc->txq[kIwmAwdlTxQueue].queued < 32)
         return 0;
+    // S20: S19's 32-frame queue gate still let the handshake pass (it pushed
+    // 1669 frames before send-start; ADDBA anchored there, 8 zero-ACK runs
+    // burned th=8, and the real transfer ran single-frame at 2.37 MB/s even
+    // though seq/SSN/anchor were perfectly aligned at 1669). The handshake's
+    // TLS bursts are a few dozen frames; a file transfer sustains tens of
+    // thousands. Require the whole 64-frame window to have arrived within the
+    // last 2 s - only a bulk transfer keeps that cadence.
+    const uint64_t oldestBig = awdlBigFrameTS[awdlBigFrameIdx];
+    if (!oldestBig || baNowUS < oldestBig || baNowUS - oldestBig > 2000000)
+        return 0;
     // Bound the rate (one per second) but not the count: a long transfer gets
     // a fresh request every second until the peer answers.
     if (awdlBaAccepted)
@@ -2683,8 +2693,12 @@ iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
     }
     // Large AWDL data frames mean an AirDrop transfer is actually running;
     // periodic background sync/keepalive frames must not defer Wi-Fi scans.
-    if (kind == ItlAWDL::IwmTxFrame::UnicastData && mbuf_len(packet) >= 500)
-        awdlBigTxUS = iwmAwdlTxUptimeUS();
+    if (kind == ItlAWDL::IwmTxFrame::UnicastData && mbuf_len(packet) >= 500) {
+        const uint64_t bigNow = iwmAwdlTxUptimeUS();
+        awdlBigTxUS = bigNow;
+        awdlBigFrameTS[awdlBigFrameIdx] = bigNow;
+        awdlBigFrameIdx = (awdlBigFrameIdx + 1) % 64;
+    }
     if (awdlBaEnabled && awdlBaAccepted && kind == ItlAWDL::IwmTxFrame::UnicastData &&
         !mbuf_next(packet) && mbuf_len(packet) + 2 <= MCLBYTES) {
         // A-MPDU requires QoS data. The two QoS bytes go right after the three
