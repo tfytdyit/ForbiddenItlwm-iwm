@@ -31,7 +31,10 @@ enum { IWM_TX_RING_COUNT = 256, kIwmAwdlTxQueue = 2, kIwmAwdlActionQueue = 9, IW
        IWM_MAX_TID_COUNT = 8, kAwdlBaTid = 7, IWM_SCD_CFG_DISABLE_QUEUE = 0, IWM_SCD_QUEUE_CFG = 29,
        IWM_REMOVE_STA = 25, IWM_TX_STATUS_SUCCESS = 1, IWM_TX_STATUS_DIRECT_DONE = 2,
        IWM_TX_STATUS_MSK = 0xff, Flush = 1, Reset = 3,
-       RATE_MCS_HT_MSK = 1 << 8, RATE_MCS_CCK_MSK = 1 << 9, RATE_MCS_VHT_MSK = 1 << 26 };
+       RATE_MCS_HT_MSK = 1 << 8, RATE_MCS_CCK_MSK = 1 << 9, RATE_MCS_VHT_MSK = 1 << 26,
+       RATE_HT_MCS_INDEX_MSK = 0x3f, RATE_LEGACY_RATE_MSK = 0xff,
+       IWL_RATE_6M_PLCP = 13, IWL_RATE_9M_PLCP = 15, IWL_RATE_12M_PLCP = 5, IWL_RATE_18M_PLCP = 7,
+       IWL_RATE_24M_PLCP = 9, IWL_RATE_36M_PLCP = 11, IWL_RATE_48M_PLCP = 1, IWL_RATE_54M_PLCP = 3 };
 struct iwm_scd_txq_cfg_cmd { uint8_t scd_queue, enable, sta_id, tid; };
 struct iwm_rm_sta_cmd { uint8_t sta_id; };
 struct iwm_tx_data { bool m = false; uint16_t fc = 0; };
@@ -41,7 +44,7 @@ struct iwm_tx_ring {
 };
 struct iwm_softc { int sc_generation = 1; iwm_tx_ring txq[10]; };
 struct iwm_agg_tx_status { uint16_t status; };
-struct iwm_tx_resp { unsigned ssn; iwm_agg_tx_status status; uint32_t initial_rate = 0; };
+struct iwm_tx_resp { unsigned ssn; iwm_agg_tx_status status; uint32_t initial_rate = 0; uint16_t wireless_media_time = 0; };
 static bool ieee80211_is_data(uint16_t fc) { return (fc & 0x0c) == 0x08; }
 static uint32_t iwm_get_scd_ssn(iwm_tx_resp *response) { return response->ssn; }
 static unsigned IWM_AGG_SSN_TO_TXQ_IDX(unsigned ssn) { return ssn & 255; }
@@ -65,6 +68,12 @@ public:
         uint32_t aggRuns = 0, aggFrames = 0, aggMax = 0;
         uint32_t lastDataRate = 0, lastAggRunRate = 0;
         uint32_t aggRateHt = 0, aggRateLegacy = 0, aggRateVht = 0, aggRateOther = 0;
+        uint32_t sglCount = 0;
+        uint32_t sglHtSiso = 0, sglHtMimo = 0, sglHtMcs7 = 0, sglHtMcs15 = 0, sglHtOther = 0;
+        uint32_t sglVht = 0, sglLegacy = 0, sglLegacyOther = 0;
+        uint32_t sglLegacy6 = 0, sglLegacy9 = 0, sglLegacy12 = 0, sglLegacy18 = 0;
+        uint32_t sglLegacy24 = 0, sglLegacy36 = 0, sglLegacy48 = 0, sglLegacy54 = 0;
+        uint32_t sglMediaUS = 0, aggMediaUS = 0;
         uint32_t aggBaLastStaId = 0, aggBaLastTid = 0, aggBaLastFlow = 0, aggBaLastReducedTxp = 0;
     } awdlTx;
     uint64_t awdlLastCompleteUS = 0, awdlBaHoldUntilUS = 123;
@@ -171,6 +180,32 @@ int main() {
         response = {258, {0x86}};
         driver.iwm_awdl_tx_complete(&sc, &response, 1);
         assert(ring.queued == 0 && driver.freed == 4 && driver.awdlTx.dataFailed == 1 && !driver.awdlTx.lastProgress);
+    }
+    {
+        ItlIwm driver;
+        iwm_softc sc;
+        auto &ring = sc.txq[kIwmAwdlTxQueue];
+        ring.data[0] = {true, 0x88};
+        ring.data[1] = {true, 0x088};
+        ring.queued = 2;
+        ring.cur = 2;
+        iwm_tx_resp response{1, {IWM_TX_STATUS_SUCCESS}, 0xC10Fu, 180};
+        driver.iwm_awdl_tx_complete(&sc, &response, 0);
+        assert(driver.awdlTx.sglCount == 1 && driver.awdlTx.sglHtMimo == 1 &&
+               driver.awdlTx.sglHtMcs15 == 1 && driver.awdlTx.sglMediaUS == 180);
+        response = {2, {IWM_TX_STATUS_SUCCESS}, 0x800Du, 1550};
+        driver.iwm_awdl_tx_complete(&sc, &response, 1);
+        assert(driver.awdlTx.sglCount == 2 && driver.awdlTx.sglLegacy == 1 &&
+               driver.awdlTx.sglLegacy6 == 1 && driver.awdlTx.sglMediaUS == 1730);
+        ring.data[2] = {true, 0x88};
+        ring.data[3] = {true, 0x88};
+        ring.data[4] = {true, 0x88};
+        ring.queued = 3;
+        ring.cur = 5;
+        response = {5, {IWM_TX_STATUS_SUCCESS}, 0xC10Fu, 250};
+        driver.iwm_awdl_tx_complete(&sc, &response, 4);
+        assert(driver.awdlTx.aggRuns == 1 && driver.awdlTx.aggFrames == 3 &&
+               driver.awdlTx.aggMediaUS == 250 && driver.awdlTx.sglCount == 2);
     }
     {
         ItlIwm driver;
