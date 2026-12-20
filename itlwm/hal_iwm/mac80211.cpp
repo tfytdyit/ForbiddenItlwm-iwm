@@ -2698,7 +2698,15 @@ iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
     const uint8_t preferred = awdl2GHz && !iwm_coex_is_shared_ant_avail(sc)
         ? sc->non_shared_ant : 0;
     const uint8_t validAnt = iwm_fw_valid_tx_ant(sc);
-    const bool awdlMimo = awdlMimo2x2 && kind == ItlAWDL::IwmTxFrame::UnicastData &&
+    // S16: aggregated A-MPDUs stay single-stream. S15 proved the firmware
+    // drives the aggregate queue at HT MCS15 2x2 (0xc10f) while single frames
+    // complete at a stable legacy rate; the 2x2 aggregate dropped ~29% of its
+    // frames and three zero-ACK BA notifications tripped agg_disable_start_th=3
+    // to stop aggregation for the rest of the transfer. Send aggregates on one
+    // antenna so iwm_tx uses MCS7 SISO instead of MCS15 2x2.
+    const bool ampdu = awdlBaEnabled && awdlBaAccepted &&
+        kind == ItlAWDL::IwmTxFrame::UnicastData;
+    const bool awdlMimo = awdlMimo2x2 && kind == ItlAWDL::IwmTxFrame::UnicastData && !ampdu &&
         (validAnt & IWM_ANT_AB) == IWM_ANT_AB;
     const uint8_t antenna = awdlMimo ? uint8_t(IWM_ANT_AB) :
         ItlAWDL::iwmTxAntenna(validAnt, preferred);
@@ -2719,8 +2727,6 @@ iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
     // HT only applies to bulk data; action frames stay at 6 Mbps so the peer's
     // window arithmetic keeps seeing them at a predictable duration.
     const bool ht = awdlHtEnabled && kind == ItlAWDL::IwmTxFrame::UnicastData;
-    const bool ampdu = awdlBaEnabled && awdlBaAccepted &&
-        kind == ItlAWDL::IwmTxFrame::UnicastData;
     const int err = iwm_tx(sc, packet, node, awdlTxVo && kind != ItlAWDL::IwmTxFrame::Action
         ? EDCA_AC_VO : EDCA_AC_BE, rateIndex, antenna, 0, ampdu, ht);
     if (err) {
