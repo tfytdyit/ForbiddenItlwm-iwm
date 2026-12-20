@@ -2574,8 +2574,16 @@ iwm_awdl_ba_request(struct iwm_softc *sc)
     // (BaAttempts=10, BaAnswers=0) and then older sessions had nothing left to
     // retry with once data started.
     const uint64_t baNowUS = iwmAwdlTxUptimeUS();
-    const uint64_t lastData = awdlTx.lastData;
-    if (!lastData || baNowUS < lastData || baNowUS - lastData > 2000000)
+    // S18: anchor the ADDBA request on bulk-transfer activity (>=500-byte data
+    // frames), not on any data frame. S17 negotiated BA at seq 77 during the
+    // AirDrop handshake, but the firmware only started aggregating at seq 1296,
+    // so the A-MPDU ran 1219 sequences past the peer's 64-frame BA window and
+    // every BA bitmap came back 0 (0 ACK, then th=8 killed aggregation). Asking
+    // only while a real transfer is feeding the peer starts the session in the
+    // transfer proper, where the firmware begins aggregating ~60 frames later -
+    // inside the peer's window.
+    const uint64_t lastBig = awdlBigTxUS;
+    if (!lastBig || baNowUS < lastBig || baNowUS - lastBig > 2000000)
         return 0;
     // Bound the rate (one per second) but not the count: a long transfer gets
     // a fresh request every second until the peer answers.
