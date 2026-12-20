@@ -1899,16 +1899,55 @@ void ItlIwm::iwm_awdl_tick()
             // SCD SSN stay aligned without resetting the peer's duplicate state.
             const unsigned keepDataSeq = awdlDataSeq;
             const unsigned keepActionSeq = awdlActionSeq;
+            // S21: detach the in-flight data mbufs before teardown. The queue
+            // rebuild frees every leftover mbuf and freeing is the only
+            // "transmitted" signal the AWDL stack sees; S20 lost them mid-
+            // transfer and the transfer deadlocked. Replay them after setup.
+            mbuf_t savedFrames[IWM_TX_RING_COUNT] = {};
+            unsigned savedCount = 0;
+            // AWDL aggregate queue: q17 == IWM_FIRST_AGG_TX_QUEUE(10) + TID 7
+            // (mac80211.cpp kIwmAwdlTxQueue, not visible here).
+            auto &txring = com.txq[IWM_FIRST_AGG_TX_QUEUE + 7];
+            unsigned slot = txring.tail;
+            while (slot != txring.cur && savedCount < IWM_TX_RING_COUNT) {
+                auto &entry = txring.data[slot];
+                if (entry.m) {
+                    savedFrames[savedCount++] = entry.m;
+                    entry.m = nullptr;
+                    if (entry.in) {
+                        ieee80211_release_node(&com.sc_ic, &entry.in->in_ni);
+                        entry.in = nullptr;
+                    }
+                    entry.totlen = 0;
+                    entry.txmcs = 0;
+                    entry.txrate = 0;
+                    entry.fc = 0;
+                }
+                slot = (slot + 1) % IWM_TX_RING_COUNT;
+            }
             int result = iwm_awdl_tx_teardown(&com);
             awdlDataSeq = keepDataSeq;
             awdlActionSeq = keepActionSeq;
             if (!result)
                 result = iwm_awdl_tx_setup(&com, awdlMacIdColor);
             if (result) {
+                for (unsigned i = 0; i < savedCount; ++i)
+                    if (savedFrames[i])
+                        mbuf_freem(savedFrames[i]);
                 iwm_awdl_fault(result);
                 return;
             }
-            awdlBaNextTryUS = now + 1000000;
+            // S21: replay the detached frames as single frames (their original
+            // sequence is kept, so the peer's duplicate filter accepts the
+            // ones it never got and drops the few it already acknowledged).
+            for (unsigned i = 0; i < savedCount; ++i) {
+                if (!savedFrames[i])
+                    continue;
+                const int replayErr = iwm_awdl_tx_resubmit(&com, savedFrames[i]);
+                if (replayErr)
+                    ++awdlBaErrors;
+            }
+            awdlBaNextTryUS = now + 250000;
         }
     }
     if (awdlTxEnabled && iwm_awdl_active(&com)) {

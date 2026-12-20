@@ -342,6 +342,7 @@ public:
     void   iwm_awdl_action_tx_complete(struct iwm_softc *, struct iwm_tx_resp *);
     void   iwm_awdl_ba_notif(struct iwm_softc *, struct iwm_ba_notif *);
     int    iwm_awdl_tx_submit(struct iwm_softc *, mbuf_t, const uint8_t *address);
+    int    iwm_awdl_tx_resubmit(struct iwm_softc *, mbuf_t);
     void   iwm_awdl_roc_tx_tick(uint64_t now);
     void   iwm_awdl_roc_tx_complete(struct iwm_tx_resp *, uint8_t index);
 #endif

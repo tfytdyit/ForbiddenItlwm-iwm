@@ -2659,6 +2659,53 @@ iwm_awdl_ba_request(struct iwm_softc *sc)
     return err;
 }
 
+// S21: after a mid-transfer DELBA the queue rebuild used to free every
+// in-flight frame; freeing the mbuf is the only "transmitted" signal the AWDL
+// stack sees, so S20 deadlocked (the peer never received them, the sender
+// never retransmitted). The DELBA path now detaches the in-flight data mbufs
+// before teardown and replays them through here after setup. The frames keep
+// their original header (QoS + sequence): the peer has not acknowledged them,
+// so replaying the same sequence number is correct, and the S14 counters
+// already restored awdlDataSeq past these frames so no duplicate sequence is
+// handed out later. BA is torn down at this point, so they go out as single
+// legacy frames.
+int ItlIwm::
+iwm_awdl_tx_resubmit(struct iwm_softc *sc, mbuf_t packet)
+{
+    auto *bss = sc->sc_ic.ic_bss;
+    const bool standalone = awdlStandaloneBound;
+    if (dmaDetaching || !bss ||
+        (!standalone && (!bss->ni_chan || bss->ni_chan == IEEE80211_CHAN_ANYC)) ||
+        mbuf_next(packet) || mbuf_len(packet) > MCLBYTES ||
+        mbuf_pkthdr_len(packet) != mbuf_len(packet)) {
+        mbuf_freem(packet);
+        return ENOBUFS;
+    }
+    auto &ring = sc->txq[kIwmAwdlTxQueue];
+    if (ring.queued >= kIwmAwdlTxWindow) {
+        mbuf_freem(packet);
+        return ENOBUFS;
+    }
+    const unsigned awdlChan = sc->sc_awdl_channel;
+    const bool awdl2GHz = awdlChan && awdlChan < IEEE80211_CHAN_MAX &&
+        IEEE80211_IS_CHAN_2GHZ(&sc->sc_ic.ic_channels[awdlChan]);
+    const uint8_t preferred = awdl2GHz && !iwm_coex_is_shared_ant_avail(sc)
+        ? sc->non_shared_ant : 0;
+    const uint8_t validAnt = iwm_fw_valid_tx_ant(sc);
+    const uint8_t antenna = ItlAWDL::iwmTxAntenna(validAnt, preferred);
+    unsigned rate = ItlAWDL::iwmTxLegacyMbps(ItlAWDL::IwmTxFrame::UnicastData);
+    if (!rate || !antenna) {
+        mbuf_freem(packet);
+        return EINVAL;
+    }
+    const int rateIndex = rate == 54 ? IWL_RATE_54M_INDEX :
+        rate == 24 ? IWL_RATE_24M_INDEX : IWL_RATE_6M_INDEX;
+    auto *node = ieee80211_ref_node(bss);
+    // Single-frame legacy on purpose: the BA session is torn down and the
+    // agg_disable gate wants some single-frame traffic before re-negotiating.
+    return iwm_tx(sc, packet, node, EDCA_AC_BE, rateIndex, antenna, 0, false, false);
+}
+
 int ItlIwm::
 iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
 {
