@@ -183,8 +183,33 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
             const uint8_t actionCode = bytes[25];
             if (actionCode == 0)
                 ++awdlBaReqSeen;
-            else if (actionCode == 2)
+            else if (actionCode == 2) {
                 ++awdlDelbaSeen;
+                bool peerWasSender = false;
+                uint8_t delbaTid = 0;
+                uint16_t delbaReason = 0;
+                if (parseDelba(bytes, baLength, sc->sc_awdl_addr, &peerWasSender, &delbaTid, &delbaReason)) {
+                    awdlDelbaLastTid = delbaTid;
+                    awdlDelbaLastReason = delbaReason;
+                    awdlDelbaPeerWasSender = peerWasSender;
+                    if (peerWasSender)
+                        ++awdlDelbaRx;
+                    else
+                        ++awdlDelbaTx;
+                    if (!awdlDelbaSampleLen) {
+                        awdlDelbaSampleLen = uint8_t(MIN(baLength, sizeof(awdlDelbaSample)));
+                        memcpy(awdlDelbaSample, bytes, awdlDelbaSampleLen);
+                    }
+                    // S13: the peer ended OUR TX Block Ack session on TID 7
+                    // (the AWDL data queue). Stop aggregating at once; the tick
+                    // tears the AWDL context down and rebuilds it without BA
+                    // so frames fall back to single QoS/plain transmissions.
+                    if (!peerWasSender && delbaTid == 7 && (awdlBaAccepted || awdlBaStaApplied)) {
+                        awdlBaAccepted = false;
+                        awdlBaDelbaPending = true;
+                    }
+                }
+            }
         }
         if (awdlBaSeen == 1) {
             awdlBaSampleLen = uint8_t(MIN(baLength, sizeof(awdlBaSample)));
@@ -197,7 +222,12 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
             awdlBaToken = baAnswer.token;
             awdlBaAnsToken = baAnswer.token;
             awdlBaTokenMatched = awdlBaAnsToken == awdlBaReqToken;
-            awdlBaAccepted = baAnswer.status == 0 && baAnswer.immediate;
+            awdlBaAnsTid = baAnswer.tid;
+            awdlBaAnsWindow = baAnswer.window;
+            awdlBaAnsImmediate = baAnswer.immediate;
+            awdlBaAnsAmsdu = baAnswer.amsdu;
+            awdlBaAccepted = awdlBaTokenMatched && baAnswer.tid == 7 &&
+                baAnswer.status == 0 && baAnswer.immediate;
         }
     }
     switch (frame.kind) {
@@ -259,7 +289,12 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
             awdlBaToken = answer.token;
             awdlBaAnsToken = answer.token;
             awdlBaTokenMatched = awdlBaAnsToken == awdlBaReqToken;
-            awdlBaAccepted = answer.status == 0 && answer.immediate;
+            awdlBaAnsTid = answer.tid;
+            awdlBaAnsWindow = answer.window;
+            awdlBaAnsImmediate = answer.immediate;
+            awdlBaAnsAmsdu = answer.amsdu;
+            awdlBaAccepted = awdlBaTokenMatched && answer.tid == 7 &&
+                answer.status == 0 && answer.immediate;
         }
     }
 

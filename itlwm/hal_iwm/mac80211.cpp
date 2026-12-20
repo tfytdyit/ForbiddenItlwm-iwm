@@ -2371,6 +2371,18 @@ iwm_awdl_tx_reset()
     awdlTx.lastSync = 0;
     awdlTx.lastData = 0;
     awdlBaHoldUntilUS = 0;
+    // S13: a fresh TX queue starts its SCD SSN at 0 and with every TID disabled.
+    // Clear the session state with it so a rebuilt queue never sends QoS /
+    // AGG_START frames for a BA session the firmware does not have anymore.
+    awdlDataSeq = 0;
+    awdlActionSeq = 0;
+    awdlBaStartSeq = 0;
+    awdlBaAccepted = false;
+    awdlBaStaApplied = false;
+    awdlLqSent = 0;
+    awdlLqResult = -1;
+    awdlBaDelbaPending = false;
+    awdlBaTokenMatched = false;
 }
 
 // M2c probe: ask the peer for a Block Ack session on TID 0. Nothing changes in
@@ -2520,7 +2532,7 @@ iwm_awdl_lq_apply(struct iwm_softc *sc)
 int ItlIwm::
 iwm_awdl_ba_request(struct iwm_softc *sc)
 {
-    if (!awdlBaEnabled)
+    if (!awdlBaEnabled || awdlBaSuppressed)
         return 0;
     ++awdlBaCalls;
     awdlBaBlock = 1;
@@ -2557,15 +2569,12 @@ iwm_awdl_ba_request(struct iwm_softc *sc)
     awdlBaNextTryUS = baNowUS + 1000000;
     ++awdlBaToken;
     awdlBaReqToken = awdlBaToken;
-    // S5: the BA window must start exactly at the next data frame's sequence
-    // number, and that number must match the TFD slot the firmware assigns
-    // (seq mod 256 == slot). Predict it for the slot right after this action
-    // frame (it goes out on the aggregate queue until BA is accepted), carry
-    // it as startSequence, and hold submissions until the answer arrives so
-    // nothing advances in between.
-    auto &baRing = sc->txq[kIwmAwdlTxQueue];
-    const uint16_t baAnchor = uint16_t((awdlDataSeq +
-        ((((baRing.cur + 1) & (IWM_TX_RING_COUNT - 1)) - int(awdlDataSeq)) & 0xff)) & 0x0fff);
+    // S13: awdlDataSeq now counts every TFD submitted to the aggregate queue
+    // (data, sync probes and this Action request), so it is identical to the
+    // queue's SCD SSN modulo 4096 and to the TFD slot modulo 256 regardless of
+    // how many sync probes ran before the transfer. This request takes the
+    // current awdlDataSeq; the first data frame gets awdlDataSeq + 1.
+    const uint16_t baAnchor = uint16_t((awdlDataSeq + 1) & 0x0fff);
     uint8_t frame[64] = {};
     // addr3 is the AWDL wildcard BSSID, not the peer's own address: the peer
     // ACKs on addr1 either way, but only a matching BSSID makes it act on the
@@ -2615,8 +2624,8 @@ iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
     const auto kind = ItlAWDL::classifyIwmTx(frameBytes, mbuf_len(packet), address);
     // S5: once BA is accepted, Action frames go to their own queue so the
     // aggregate queue carries nothing but data (slot index stays == seq mod 256).
-    auto &ring = sc->txq[(awdlBaAccepted && kind == ItlAWDL::IwmTxFrame::Action) ?
-        kIwmAwdlActionQueue : kIwmAwdlTxQueue];
+    const bool actionQueue = awdlBaAccepted && kind == ItlAWDL::IwmTxFrame::Action;
+    auto &ring = sc->txq[actionQueue ? kIwmAwdlActionQueue : kIwmAwdlTxQueue];
     if (ring.queued >= kIwmAwdlTxWindow) {
         mbuf_freem(packet);
         return ENOBUFS;
@@ -2638,12 +2647,13 @@ iwm_awdl_tx_submit(struct iwm_softc *sc, mbuf_t packet, const uint8_t *address)
         mbuf_pkthdr_setlen(packet, qlen + 2);
     }
     // Sequence control: injected frames reach the device queue without the
-    // station path that normally stamps a TID sequence number, so a constant
-    // seq in the buffer makes the peer MAC drop everything after the first
-    // frame as a duplicate while still ACKing at the radio level. Stamp our own
-    // counter and let it wrap inside the 12-bit field.
-    if (kind != ItlAWDL::IwmTxFrame::Action && mbuf_len(packet) >= 24) {
-        const uint16_t seq = (uint16_t)((awdlDataSeq++ & 0x0fff) << IEEE80211_SEQ_SEQ_SHIFT);
+    // station path that normally stamps a TID sequence number. S13: one
+    // counter per queue advances for every TFD (including Action/sync frames),
+    // so the header sequence stays equal to the hardware SCD SSN and TFD slot
+    // (seq mod 256 == slot) instead of drifting when sync probes are queued.
+    if (mbuf_len(packet) >= 24) {
+        unsigned &seqCounter = actionQueue ? awdlActionSeq : awdlDataSeq;
+        const uint16_t seq = (uint16_t)((seqCounter++ & 0x0fff) << IEEE80211_SEQ_SEQ_SHIFT);
         frameBytes[22] = (uint8_t)(seq & 0xff);
         frameBytes[23] = (uint8_t)(seq >> 8);
     }
@@ -2705,12 +2715,14 @@ iwm_awdl_tx_complete(struct iwm_softc *sc, struct iwm_tx_resp *response, uint8_t
 
     // D10: one tx response can cover a whole A-MPDU. Count the runs so
     // aggregation (or its absence) is visible without a radio capture.
+    const uint32_t txRate = le32toh(response->initial_rate);
     const int aggRun = (next - ring.tail + IWM_TX_RING_COUNT) % IWM_TX_RING_COUNT;
     if (aggRun > 1) {
         ++awdlTx.aggRuns;
         awdlTx.aggFrames += (uint32_t)aggRun;
         if ((uint32_t)aggRun > awdlTx.aggMax)
             awdlTx.aggMax = (uint32_t)aggRun;
+        awdlTx.lastAggRunRate = txRate;
     }
 
     const uint32_t status = le16toh(iwl_mvm_get_agg_status(sc, response)->status) & IWM_TX_STATUS_MSK;
@@ -2726,6 +2738,8 @@ iwm_awdl_tx_complete(struct iwm_softc *sc, struct iwm_tx_resp *response, uint8_t
             // The scheduler reclaimed this entry without its own status.
             ++awdlTx.noStatus;
         } else if (ieee80211_is_data(entry.fc)) {
+            if (ok)
+                awdlTx.lastDataRate = txRate;
             ++(ok ? awdlTx.dataOK : awdlTx.dataFailed);
         } else {
             ++(ok ? awdlTx.ok : awdlTx.failed);
@@ -2778,6 +2792,10 @@ iwm_awdl_ba_notif(struct iwm_softc *sc, struct iwm_ba_notif *ba)
     awdlTx.aggBaLastSsn = le16toh(ba->scd_ssn);
     awdlTx.aggBaLastTxed = ba->txed;
     awdlTx.aggBaLastDone = ba->txed_2_done;
+    awdlTx.aggBaLastStaId = ba->sta_id;
+    awdlTx.aggBaLastTid = ba->tid;
+    awdlTx.aggBaLastFlow = le16toh(ba->scd_flow);
+    awdlTx.aggBaLastReducedTxp = ba->reduced_txp;
     if (ba->txed && !ba->txed_2_done)
         ++awdlTx.aggBaZeroAcked;
     ++awdlTx.aggBaRuns;
@@ -3053,6 +3071,17 @@ iwm_awdl_tx_publish()
     root->setProperty("ITLAWDLIwmBaSeen", awdlBaSeen, 32);
     root->setProperty("ITLAWDLIwmBaActionReq", awdlBaReqSeen, 32);
     root->setProperty("ITLAWDLIwmDelbaSeen", awdlDelbaSeen, 32);
+    root->setProperty("ITLAWDLIwmDelbaTx", awdlDelbaTx, 32);
+    root->setProperty("ITLAWDLIwmDelbaRx", awdlDelbaRx, 32);
+    root->setProperty("ITLAWDLIwmDelbaLastTid", uint32_t(awdlDelbaLastTid), 32);
+    root->setProperty("ITLAWDLIwmDelbaLastReason", uint32_t(awdlDelbaLastReason), 32);
+    root->setProperty("ITLAWDLIwmDelbaPeerSender", awdlDelbaPeerWasSender);
+    root->setProperty("ITLAWDLIwmDelbaRecover", awdlDelbaRecoveries, 32);
+    root->setProperty("ITLAWDLIwmBaSuppressed", awdlBaSuppressed);
+    char delbaHex[3 * sizeof(awdlDelbaSample) + 1] = {};
+    for (unsigned i = 0; i < awdlDelbaSampleLen && i < sizeof(awdlDelbaSample); ++i)
+        snprintf(delbaHex + i * 3, 4, "%02x ", awdlDelbaSample[i]);
+    root->setProperty("ITLAWDLIwmDelbaSample", delbaHex);
     uint64_t aggAgeMS = 0xffffffffu;
     if (awdlTx.lastAggUS) {
         const uint64_t aggNow = iwmAwdlTxUptimeUS();
@@ -3066,6 +3095,16 @@ iwm_awdl_tx_publish()
     root->setProperty("ITLAWDLIwmTxAggBaLastTxed", awdlTx.aggBaLastTxed, 32);
     root->setProperty("ITLAWDLIwmTxAggBaLastDone", awdlTx.aggBaLastDone, 32);
     root->setProperty("ITLAWDLIwmTxAggBaZeroAcked", awdlTx.aggBaZeroAcked, 32);
+    root->setProperty("ITLAWDLIwmTxAggBaStaId", awdlTx.aggBaLastStaId, 32);
+    root->setProperty("ITLAWDLIwmTxAggBaTid", awdlTx.aggBaLastTid, 32);
+    root->setProperty("ITLAWDLIwmTxAggBaFlow", awdlTx.aggBaLastFlow, 32);
+    root->setProperty("ITLAWDLIwmTxAggBaReducedTxp", awdlTx.aggBaLastReducedTxp, 32);
+    root->setProperty("ITLAWDLIwmTxLastDataRate", awdlTx.lastDataRate, 32);
+    root->setProperty("ITLAWDLIwmTxLastAggRunRate", awdlTx.lastAggRunRate, 32);
+    root->setProperty("ITLAWDLIwmBaAnsTid", uint32_t(awdlBaAnsTid), 32);
+    root->setProperty("ITLAWDLIwmBaAnsWindow", uint32_t(awdlBaAnsWindow), 32);
+    root->setProperty("ITLAWDLIwmBaAnsImmediate", awdlBaAnsImmediate);
+    root->setProperty("ITLAWDLIwmBaAnsAmsdu", awdlBaAnsAmsdu);
     root->setProperty("ITLAWDLIwmBaStaApplied", awdlBaStaApplied);
     root->setProperty("ITLAWDLIwmBaStaResult", awdlBaStaResult, 32);
     root->setProperty("ITLAWDLIwmMimo2x2", awdlMimo2x2);

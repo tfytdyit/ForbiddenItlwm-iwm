@@ -56,8 +56,9 @@ static void testBlockAck() {
         assert(buildDelba(d,sizeof(d),peer,own,bss,5,false,39,3)==30 && isDelbaFrame(d,30) && !isDelbaFrame(d,33) && !isAddbaFrame(d,30));
         assert(d[0]==0xd0 && !memcmp(d+4,peer,6) && !memcmp(d+10,own,6) && d[24]==3 && d[25]==2);
         assert((d[26]|d[27]<<8)==(5<<12) && (d[28]|d[29]<<8)==39 && (d[22]|d[23]<<8)==3<<4);
-        bool wasSender=true; uint8_t dt=0;
-        assert(parseDelba(d,30,peer,&wasSender,&dt) && !wasSender && dt==5);
+        bool wasSender=true; uint8_t dt=0; uint16_t reason=0;
+        assert(parseDelba(d,30,peer,&wasSender,&dt,&reason) && !wasSender && dt==5 && reason==39);
+        assert(parseDelba(d,28,peer,&wasSender,&dt,&reason) && !wasSender && dt==5 && reason==0);
         assert(buildDelba(d,sizeof(d),peer,own,bss,2,true,37,4)==30 && ((d[26]|d[27]<<8)&(1U<<11)));
     }
     assert(a[0]==0xd0 && !memcmp(a+4,peer,6) && !memcmp(a+10,own,6) && a[16]==0x77);

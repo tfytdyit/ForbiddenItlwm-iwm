@@ -40,12 +40,13 @@ struct iwm_tx_ring {
 };
 struct iwm_softc { int sc_generation = 1; iwm_tx_ring txq[10]; };
 struct iwm_agg_tx_status { uint16_t status; };
-struct iwm_tx_resp { unsigned ssn; iwm_agg_tx_status status; };
+struct iwm_tx_resp { unsigned ssn; iwm_agg_tx_status status; uint32_t initial_rate = 0; };
 static bool ieee80211_is_data(uint16_t fc) { return (fc & 0x0c) == 0x08; }
 static uint32_t iwm_get_scd_ssn(iwm_tx_resp *response) { return response->ssn; }
 static unsigned IWM_AGG_SSN_TO_TXQ_IDX(unsigned ssn) { return ssn & 255; }
 static iwm_agg_tx_status *iwl_mvm_get_agg_status(iwm_softc *, iwm_tx_resp *response) { return &response->status; }
 static uint16_t le16toh(uint16_t value) { return value; }
+static uint32_t le32toh(uint32_t value) { return value; }
 static uint64_t iwmAwdlTxUptimeUS() { return 101; }
 
 class ItlIwm {
@@ -61,8 +62,15 @@ public:
         uint64_t lastProgress = 0, lastSync = 0, lastData = 0;
         uint32_t lastStatus = 0, noStatus = 0, ok = 0, failed = 0, dataOK = 0, dataFailed = 0;
         uint32_t aggRuns = 0, aggFrames = 0, aggMax = 0;
+        uint32_t lastDataRate = 0, lastAggRunRate = 0;
+        uint32_t aggBaLastStaId = 0, aggBaLastTid = 0, aggBaLastFlow = 0, aggBaLastReducedTxp = 0;
     } awdlTx;
     uint64_t awdlLastCompleteUS = 0, awdlBaHoldUntilUS = 123;
+    unsigned awdlDataSeq = 0, awdlActionSeq = 0;
+    uint16_t awdlBaStartSeq = 0;
+    bool awdlBaAccepted = false, awdlBaStaApplied = false, awdlBaDelbaPending = false, awdlBaTokenMatched = false;
+    uint32_t awdlLqSent = 0;
+    int awdlLqResult = 0;
     int iwm_awdl_tx_teardown(iwm_softc *);
     void iwm_awdl_tx_reset();
     void iwm_awdl_tx_complete(iwm_softc *, iwm_tx_resp *, uint8_t);

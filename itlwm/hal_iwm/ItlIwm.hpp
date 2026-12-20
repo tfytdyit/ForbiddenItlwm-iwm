@@ -506,6 +506,10 @@ private:
         uint64_t aggBaLastBitmap = 0;
         uint32_t aggBaLastSeqCtl = 0, aggBaLastSsn = 0;
         uint32_t aggBaLastTxed = 0, aggBaLastDone = 0, aggBaZeroAcked = 0;
+        // S13 diagnostics: which station/TID/queue the firmware's BA notification
+        // refers to, and the PHY rate of the last completed data frame / aggregate.
+        uint32_t aggBaLastStaId = 0, aggBaLastTid = 0, aggBaLastFlow = 0, aggBaLastReducedTxp = 0;
+        uint32_t lastDataRate = 0, lastAggRunRate = 0;
         uint32_t queueConflict = 0; // setup refused because the AP link owns the queue
     } awdlTx;
 #endif
@@ -613,6 +617,20 @@ private:
     uint32_t awdlBaReqSeen = 0, awdlDelbaSeen = 0;
     uint8_t awdlBaSample[40] = {};
     uint8_t awdlBaSampleLen = 0;
+    // S13: what the accepted answer negotiated, plus DELBA details/recovery.
+    uint8_t awdlBaAnsTid = 0xff;
+    uint16_t awdlBaAnsWindow = 0;
+    bool awdlBaAnsImmediate = false, awdlBaAnsAmsdu = false;
+    uint32_t awdlDelbaTx = 0, awdlDelbaRx = 0;
+    uint8_t awdlDelbaLastTid = 0xff;
+    uint16_t awdlDelbaLastReason = 0;
+    bool awdlDelbaPeerWasSender = false;
+    uint8_t awdlDelbaSample[40] = {};
+    uint8_t awdlDelbaSampleLen = 0;
+    bool awdlBaDelbaPending = false;
+    uint32_t awdlDelbaRecoveries = 0;
+    bool awdlBaSuppressed = false;
+    uint64_t awdlBaSuppressResetUS = 0;
     uint64_t awdlBaNextTryUS = 0;
     uint32_t awdlMacIdColor = 0, awdlBaStaResult = 0;
     bool awdlBaStaApplied = false;
@@ -693,6 +711,11 @@ private:
     // round, which is why one 1500 B frame costs ~813 us at 54 Mbps. A non-zero
     // TXOP lets the firmware keep the medium across several frames.
     unsigned awdlDataSeq = 0;
+    // S13: per-queue sequence counters. awdlDataSeq advances for every TFD
+    // submitted to the AWDL data/aggregate queue (data and Action while pre-BA),
+    // so it stays identical to the queue's SCD SSN and slot index even after
+    // hundreds of sync probes; awdlActionSeq does the same for the Action queue.
+    unsigned awdlActionSeq = 0;
     bool awdlTxVo = false;
     unsigned awdlTxopUS = 0;
     // 隔离实验：在已验证成功的 AWDL LISTENER 上下文上，仅把 mac_type 换成 GO。

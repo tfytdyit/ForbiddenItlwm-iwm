@@ -172,10 +172,14 @@ public:
     bool awdlMacAdded = false, awdlBound = false;
     bool awdlStallRecoverEnabled = false;
     bool awdlBaEnabled = false, awdlBaAccepted = false, awdlBaStaApplied = false;
+    bool awdlBaDelbaPending = false, awdlBaSuppressed = false;
+    uint32_t awdlDelbaRecoveries = 0, awdlMacIdColor = 1;
+    uint64_t awdlBaNextTryUS = 0, awdlBaSuppressResetUS = 0;
     bool awdlLqEnable = false;
     uint32_t awdlLqSent = 0;
     unsigned awdlRecovers = 0;
     struct {
+        bool ready = true;
         uint64_t lastData = 0;
     } awdlTx;
     uint64_t awdlLastCompleteUS = 0;

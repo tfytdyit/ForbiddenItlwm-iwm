@@ -132,13 +132,16 @@ inline bool parseAddbaAnswer(const uint8_t *f, size_t length, const uint8_t *own
 }
 // A peer ending a session: category 3, action 2. `peerWasSender` says which direction: true is its
 // session for sending to us, false is ours for sending to it.
-inline bool parseDelba(const uint8_t *f, size_t length, const uint8_t *own, bool *peerWasSender, uint8_t *tid) {
+inline bool parseDelba(const uint8_t *f, size_t length, const uint8_t *own, bool *peerWasSender, uint8_t *tid,
+                       uint16_t *reason = nullptr) {
     if (!f || !own || !peerWasSender || !tid || length < 28 || f[0] != 0xd0 || memcmp(f + 4, own, 6) ||
         f[24] != 3 || f[25] != 2)
         return false;
     const uint16_t params = uint16_t(f[26] | f[27] << 8);
     *peerWasSender = params & (1U << 11);
     *tid = uint8_t(params >> 12);
+    if (reason)
+        *reason = length >= 30 ? uint16_t(f[28] | f[29] << 8) : 0;
     return true;
 }
 // Turns a plain data frame into a QoS one for this TID. Returns the new length, or 0 if it doesn't fit.

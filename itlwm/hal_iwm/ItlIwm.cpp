@@ -1849,6 +1849,43 @@ void ItlIwm::iwm_awdl_tick()
                 : (awdlTxEnabled ? "shared-phy-tx-rx" : "shared-phy-rx");
         }
     }
+    if (awdlTxEnabled && awdlBound) {
+        const uint64_t txNow = now;
+        // S13: once a fallback transfer goes idle for 5 s, let a later transfer
+        // try Block Ack again from a clean retry budget.
+        if (awdlBaSuppressed) {
+            const bool idle = awdlTx.lastData ? (txNow > awdlTx.lastData + 5000000ULL) :
+                (awdlBaSuppressResetUS && txNow >= awdlBaSuppressResetUS);
+            if (idle) {
+                awdlBaSuppressed = false;
+                awdlDelbaRecoveries = 0;
+                awdlBaSuppressResetUS = 0;
+            }
+        }
+        // S13: the peer sent DELBA for our TX TID 7. The old aggregate queue
+        // head is still an A-MPDU the firmware keeps retrying; tear the TX
+        // queues/station down and rebuild them at SSN 0 so traffic falls back
+        // to single frames at once, then negotiate BA again after 1 s. After
+        // three DELBA-triggered restarts in one transfer, stay on single frames
+        // until data has been idle for 5 s instead of thrashing the session.
+        if (awdlBaDelbaPending && awdlTx.ready && !awdlBusy && !awdlBlocked && !dmaDetaching) {
+            awdlBaDelbaPending = false;
+            const bool allowBa = awdlDelbaRecoveries < 3;
+            ++awdlDelbaRecoveries;
+            if (!allowBa) {
+                awdlBaSuppressed = true;
+                awdlBaSuppressResetUS = txNow + 5000000ULL;
+            }
+            int result = iwm_awdl_tx_teardown(&com);
+            if (!result)
+                result = iwm_awdl_tx_setup(&com, awdlMacIdColor);
+            if (result) {
+                iwm_awdl_fault(result);
+                return;
+            }
+            awdlBaNextTryUS = now + 1000000;
+        }
+    }
     if (awdlTxEnabled && iwm_awdl_active(&com)) {
         const int baResult = awdlBaEnabled ? iwm_awdl_ba_request(&com) : 0;
         (void)baResult;
