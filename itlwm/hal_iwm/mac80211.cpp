@@ -2449,20 +2449,17 @@ iwm_awdl_lq_apply(struct iwm_softc *sc)
     for (int i = 0; i < IWM_AC_NUM; i++)
         lq.initial_rate_index[i] = 0;
     lq.agg_time_limit = htole16(IWL_MVM_RS_AGG_TIME_LIMIT);
-    // S10: agg_disable_start_th is the TX try-count above which the firmware
-    // refuses to start an aggregate with a frame. iwlwifi's default of 3 was
-    // sized for a clean link; on the AWDL shared channel the retried frames of
-    // the first few aggregates quickly exceed it (and once the firmware stops
-    // aggregating it never starts again in that session - S8: 16 runs, S9: 5
-    // runs, then nothing for 200 s with the BA session still intact and no
-    // DELBA from the peer). Lift the gate so every frame may start an A-MPDU.
-    lq.agg_disable_start_th = 0xff;
-    // S11: cap the A-MPDU at 8 MPDUs. With agg_disable_start_th lifted (S10)
-    // the firmware built aggregates of up to 40 MPDUs and the peer acked none
-    // of them (bitmap 0, 3 DELBAs, then a firmware fault), while S8 with the
-    // 3-try gate only ever made aggregates of <= 4 MPDUs and 69% of those got
-    // acked. Keep the gate lifted so aggregation is not locked out after the
-    // first failures, but keep the bursts short enough that the peer answers.
+    // S12: back to the iwlwifi default gate (3) while keeping the S11 8-MPDU
+    // cap. S10/S11 result with the gate lifted (0xff): aggregation ran wild
+    // (S11: 119090 BA runs, 939257 frames, max 15) and the peer acked NOT ONE
+    // of them (txed_2_done=0 every time, bitmap 0), then sent 9 DELBAs and the
+    // transfer stalled with 192 frames queued. Meanwhile post-BA single frames
+    // (QoS tid 7, same stamped seq, same queue) were acked fine up to the
+    // point where the ring filled and the firmware started aggregating.
+    // S8 (gate 3): small aggregates <= 4 frames were acked 31/45 before the
+    // gate locked aggregation out. This boot isolates the two knobs: same
+    // 8-MPDU cap as S11, gate back to 3.
+    lq.agg_disable_start_th = 3;
     lq.agg_frame_cnt_limit = 8;
     // S3c: build the rate table the way rs_build_rates_table() lays it out
     // (primary column, secondary column, then legacy), instead of repeating one
