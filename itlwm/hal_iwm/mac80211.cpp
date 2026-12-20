@@ -2483,7 +2483,7 @@ iwm_awdl_lq_apply(struct iwm_softc *sc)
     lq.dual_stream_ant_msk = bothAnt ? uint8_t(IWM_ANT_AB) : 0;
     for (int i = 0; i < IWM_AC_NUM; i++)
         lq.initial_rate_index[i] = 0;
-    lq.agg_time_limit = htole16(IWL_MVM_RS_AGG_TIME_LIMIT);
+    // S22: agg_time_limit set below with the other agg knobs.
     // S12: back to the iwlwifi default gate (3) while keeping the S11 8-MPDU
     // cap. S10/S11 result with the gate lifted (0xff): aggregation ran wild
     // (S11: 119090 BA runs, 939257 frames, max 15) and the peer acked NOT ONE
@@ -2500,7 +2500,16 @@ iwm_awdl_lq_apply(struct iwm_softc *sc)
     // 2x2, give the firmware room to ride through a few bad runs without the
     // S10/S11 th=0xff runaway (0 ACK + firmware fault / 192-frame stall).
     lq.agg_disable_start_th = 8;
-    lq.agg_frame_cnt_limit = 8;
+    // S22: raise the aggregate size knobs. S21 kept aggregation alive all
+    // transfer (1518 runs, 90% ACK) but every run averaged 5.3 frames against
+    // the 8-MPDU cap, because the 4 ms collection window (agg_time_limit)
+    // expired before the cap was reached. Doubling both lets the firmware
+    // collect fuller A-MPDUs; the peer's ADDBA window is 64, so 16 MPDUs per
+    // run stays well inside it (unlike S10/S11, the S18+ sequence anchoring
+    // keeps the aggregate inside the peer's window, so bigger runs are the
+    // expected-safe direction now).
+    lq.agg_frame_cnt_limit = 16;
+    lq.agg_time_limit = htole16(8000);
     // S3c: build the rate table the way rs_build_rates_table() lays it out
     // (primary column, secondary column, then legacy), instead of repeating one
     // entry: the firmware validates the columns split at mimo_delim.
