@@ -71,10 +71,27 @@ Base: `v0.8.0-alpha.2` (`320e624`) + `-itlvht80` (`2df5672`).
 - Note: the monitor-station zero-bitmap result above is superseded for the
   peer-station + queue 17/TID7 path; aggregation is confirmed working there.
 
+## Aggregation limit sweep (1.28 GB Mac -> iPad)
+
+- limit 8: 168-170 s, 7.5-7.6 MB/s, 7.5 MPDUs/batch, 97.2% BA ack.
+- limit 16: about 130-135 s, ~9.5-9.8 MB/s, 13.4 MPDUs/batch, 97.8% BA ack,
+  `CoexFaults=0`.
+- limit 24: full timer 135.4 s, 9.45 MB/s, 69,374 batches / 980,984 MPDUs
+  (14.1 per batch), 959,226 BA-acked (97.8%), `CoexDataTx=961,750 /
+  OK=961,443` (99.97%), max 24, `CoexFaults=0`.
+- limit 32: 161.3 s, 7.9 MB/s, 115,129 batches / 1,517,744 BA MPDUs,
+  BA acked only 1,042,172 (68.7%), 1,566,224 aggregate frames vs 1,051,356
+  data Tx (heavy retransmission), `OK/Tx=95.9%`, observed max 59,
+  `CoexFaults=0`.
+- Conclusion: throughput plateaus at about 9.5 MB/s for limits 16-24; limit 32
+  over-aggregates and collapses BA efficiency. Settled on **limit 16**
+  (EFI kext `860ac13934a2e026`). Commits: `d5a1640` (32), `368a9e6` (24),
+  `9831bff` (back to 16).
+
 ## Current status
 
-- Working peer-station version built and installed (limit 8).
-- Next experiment queued: `agg_frame_cnt_limit` 8 -> 16, kext build
-  `860ac13934a2e026`, previous build backed up. Further steps 32 -> 63.
-- Local commits: `b08c09c` (peer station, dynamic TID, TID7/queue17) and
-  `004471b` (agg_frame_cnt_limit 16).
+- Working peer-station version built and installed (limit 16,
+  `860ac13934a2e026`), 9.5-9.8 MB/s on a 1.28 GB Mac -> iPad transfer.
+- Local commits: `b08c09c` (peer station, dynamic TID, TID7/queue17),
+  `004471b` (limit 16), `d5a1640` (limit 32), `368a9e6` (limit 24),
+  `9831bff` (settle back to limit 16).
