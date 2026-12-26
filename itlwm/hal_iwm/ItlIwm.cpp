@@ -221,10 +221,17 @@ attach(IOPCIDevice *device)
             /* -itlawdlnopaus: no sync-gate pause during bulk TX. */
             awdlTxNoPause = awdlAwSyncEnabled &&
                 PE_parse_boot_argn("-itlawdlnopaus", &argument, sizeof(argument));
-            /* -itlawdlidlegate: idle peer (<=5 entries on our channel) is gated
-             * at its awake-AW starts even during bulk TX. */
+            /* -itlawdlidlegate: idle peer (<=N entries on our channel) is gated
+             * at its awake-AW starts even during bulk TX. Value form
+             * itlawdlidlegate=<N> sets N (0-16); bare -itlawdlidlegate = 5. */
             awdlIdleGate = awdlAwSyncEnabled &&
                 PE_parse_boot_argn("-itlawdlidlegate", &argument, sizeof(argument));
+            int idleGateValue = 0;
+            if (PE_parse_boot_argn("itlawdlidlegate", &idleGateValue, sizeof(idleGateValue)) &&
+                idleGateValue >= 0 && idleGateValue <= 16) {
+                awdlIdleGate = awdlAwSyncEnabled;
+                awdlIdleGateMax = (unsigned)idleGateValue;
+            }
             /* Stall recovery: off by default. l3qua confirmed on the AC 9461 that it breaks
              * AirDrop and that removing it restores transfers, so it is now opt-in via
              * -itlawdliwmstallrec instead of opt-out. */
@@ -674,7 +681,7 @@ bool ItlIwm::iwm_aw_sync_wait(uint64_t nowUS, uint64_t *waitUS, bool dozing)
     // which QUIC reads as loss and backs off from (the ~8 MB/s dip). Treat such
     // a peer as dozing even during bulk TX so frames wait for its awake start.
     if (awdlIdleGate && awdlAwSyncSched.known() &&
-        awdlAwSyncSched.presentEntries() <= ItlAWDL::kPeerDozeMaxEntries) {
+        awdlAwSyncSched.presentEntries() <= awdlIdleGateMax) {
         dozing = true;
         ++awdlAwSyncIdleGate;
     }
@@ -716,6 +723,7 @@ void ItlIwm::iwm_aw_sync_publish()
     controller->setProperty("ITLAWDLIwmAwSyncSent", awdlAwSyncSent, 32);
     controller->setProperty("ITLAWDLIwmAwSyncDefer", awdlAwSyncDefer, 32);
     controller->setProperty("ITLAWDLIwmAwSyncIdleGate", awdlAwSyncIdleGate, 32);
+    controller->setProperty("ITLAWDLIwmAwSyncIdleGateMax", awdlIdleGateMax, 32);
     controller->setProperty("ITLAWDLIwmAwSyncUnknown", awdlAwSyncUnknown, 32);
     controller->setProperty("ITLAWDLIwmAwSyncLate", awdlAwSyncLate, 32);
     controller->setProperty("ITLAWDLIwmAwSyncResets", awdlAwSyncReset, 32);

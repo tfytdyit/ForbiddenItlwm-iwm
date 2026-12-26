@@ -599,6 +599,7 @@ private:
     // channel as dozing even during bulk TX, so frames go only at the start of
     // its awake AWs instead of being retried/dropped (which QUIC reads as loss).
     bool awdlIdleGate = false;
+    unsigned awdlIdleGateMax = ItlAWDL::kPeerDozeMaxEntries;
     // M2 trial: send AWDL unicast data at 54 Mbps legacy instead of 24 (the
     // highest legacy rate; no firmware station change involved).
     bool awdlRate54 = false;
