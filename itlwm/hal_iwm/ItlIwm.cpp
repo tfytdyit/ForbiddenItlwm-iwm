@@ -220,19 +220,18 @@ attach(IOPCIDevice *device)
              * channel. Same flag name as iwx's unassociated mode (#186). */
             awdlStandaloneEnabled = awdlEnabled &&
                 PE_parse_boot_argn("-itlawdlunassoc", &argument, sizeof(argument));
-            /* TXOP 突发：-itlwtxop=<微秒> 给 EDCA 填 txop，-itlawdliwmvo 把数据放 VO。
-             * PE_parse_boot_argn 对 -itlawdliwm* 这串名字会做前缀吞并，实测
-             * 用 -itlawdliwmtxop / -itlawdliwmxtxop 都只能拿回布尔 1；改成
-             * 无关前缀 -itlwtxop 并用字符串解析取值。 */
+            /* TXOP 突发：boot-arg 写 itlwtxop=<微秒>（不带前导 '-'）给 EDCA 填 txop，
+             * -itlawdliwmvo 把数据放 VO。XNU 的 PE_parse_boot_argn 对以 '-' 开头的
+             * 参数一律当布尔开关，值恒为 1（见 xnu pexpert/gen/bootargs.c 的
+             * "-foobar" 用例），所以带 '-' 的 -itlwtxop=5000 以前从来没生效过、
+             * 一直落到 3008 兜底。带值参数必须无 '-'：PE_parse_boot_argn 按整数
+             * 返回 5000。 */
             awdlTxVo = awdlTxEnabled &&
                 PE_parse_boot_argn("-itlawdliwmvo", &argument, sizeof(argument));
-            char txopArg[32] = {};
-            if (PE_parse_boot_argn("-itlwtxop", txopArg, sizeof(txopArg))) {
-                const char *val = strchr(txopArg, '=');
-                const unsigned long v = strtoul(val ? val + 1 : txopArg, nullptr, 10);
-                if (v > 0 && v <= 8160)
-                    awdlTxopUS = (unsigned)v;
-            }
+            int txopValue = 0;
+            if (PE_parse_boot_argn("itlwtxop", &txopValue, sizeof(txopValue)) &&
+                txopValue > 0 && txopValue <= 8160)
+                awdlTxopUS = (unsigned)txopValue;
             /* 兜底：开了 VO 但没给 txop 值也走 3008，免得只测到一半变量。 */
             if (awdlTxVo && !awdlTxopUS)
                 awdlTxopUS = 3008;
