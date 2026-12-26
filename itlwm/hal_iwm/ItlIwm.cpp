@@ -241,6 +241,10 @@ attach(IOPCIDevice *device)
              * iPad 的发送可以走 A-MPDU（此前只回 TX 方向的 BA）。 */
             awdlRxBaEnabled = awdlEnabled &&
                 PE_parse_boot_argn("-itlawdlrxba", &argument, sizeof(argument));
+            /* 只读诊断：-itlawdlrxdiag 统计 iPad→Mac 的 MPDU 间隔、SN 连续性
+             * 和 PHY 速率（用 RX descriptor 的 TSF / reorder_data / rate）。 */
+            awdlRxDiag = awdlEnabled &&
+                PE_parse_boot_argn("-itlawdlrxdiag", &argument, sizeof(argument));
             /* 兜底：开了 VO 但没给 txop 值也走 3008，免得只测到一半变量。 */
             if (awdlTxVo && !awdlTxopUS)
                 awdlTxopUS = 3008;

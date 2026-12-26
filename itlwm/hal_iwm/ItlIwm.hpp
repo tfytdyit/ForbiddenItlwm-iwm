@@ -282,7 +282,8 @@ public:
     int    iwm_rx_hwdecrypt(struct iwm_softc *, mbuf_t, uint32_t,
                struct ieee80211_rxinfo *);
 #if defined(ITL_AWDL_NATIVE) && defined(AIRPORT_VTD)
-    bool   iwm_awdl_receive(struct iwm_softc *, mbuf_t, unsigned, int32_t, uint8_t);
+    bool   iwm_awdl_receive(struct iwm_softc *, mbuf_t, unsigned, int32_t, uint8_t,
+                            const struct iwm_rx_mpdu_desc * = nullptr);
     void   iwm_awdl_publish_rx(struct iwm_softc *);
 #endif
     int    iwm_ccmp_decap(struct iwm_softc *, mbuf_t,
@@ -613,6 +614,21 @@ private:
     uint8_t awdlRxBaTid = 0, awdlRxBaBaid = 0xff;
     uint16_t awdlRxBaSeq = 0;
     uint32_t awdlRxBaSeen = 0, awdlRxBaAnswers = 0, awdlRxBaErrors = 0, awdlRxBaResult = 0;
+    // -itlawdlrxdiag: read-only RX burst diagnostics for iPad -> Mac. The
+    // receive descriptor carries the on-air TSF, the PHY rate and the block
+    // ack sequence number, so the inter-MPDU gap and the SN continuity show
+    // whether the peer sends real A-MPDUs and where the idle time is.
+    bool awdlRxDiag = false;
+    uint32_t awdlRxDiagData = 0;
+    uint32_t awdlRxGapLt20 = 0, awdlRxGap20to100 = 0, awdlRxGap100to500 = 0,
+             awdlRxGap500to2k = 0, awdlRxGapGt2k = 0, awdlRxBursts = 0;
+    uint32_t awdlRxSnContig = 0, awdlRxSnGaps = 0, awdlRxNoBa = 0;
+    uint64_t awdlRxPrevTsf = 0;
+    uint16_t awdlRxPrevSn = 0;
+    uint8_t awdlRxPrevBaid = 0xff;
+    bool awdlRxPrevSnValid = false;
+    uint32_t awdlRxRateFlags = 0, awdlRxRateVht = 0, awdlRxRateHt = 0, awdlRxRateLegacy = 0;
+    uint32_t awdlRxMcsLast = 0, awdlRxNssLast = 0, awdlRxBwLast = 0, awdlRxSgiLast = 0;
     uint64_t awdlBaNextTryUS = 0;
     uint32_t awdlMacIdColor = 0, awdlBaStaResult = 0;
     bool awdlBaStaApplied = false;

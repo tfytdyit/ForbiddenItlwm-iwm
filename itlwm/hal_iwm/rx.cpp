@@ -132,7 +132,8 @@ extern void itlAWDLObserveData(IOEthernetController *, const uint8_t *, size_t);
 // Borrow the original MPDU. Returning true tells the caller to free it before
 // any of the station's peer lookup, decryption, or receive accounting.
 bool ItlIwm::
-iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi, uint8_t macContext)
+iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi, uint8_t macContext,
+                 const struct iwm_rx_mpdu_desc *desc)
 {
     using namespace ItlAWDL;
     if (mbuf_next(m) || !getMainWorkLoop()->inGate())
@@ -227,6 +228,50 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
             if (rocFrame && !rocData)
                 return true; // A listen-only or exploratory visit receives actions only.
             ++rx.data;
+            if (awdlRxDiag && desc && frame.length >= 500) {
+                // -itlawdlrxdiag: read-only burst statistics from the receive
+                // descriptor. Rate flags: bit 26 VHT, bit 8 HT, bits 3:0 VHT
+                // MCS, bits 5:4 NSS-1, bits 12:11 width, bit 13 SGI.
+                const uint32_t rf = le32toh(desc->v1.rate_n_flags);
+                awdlRxRateFlags = rf;
+                if (rf & (1U << 26)) {
+                    ++awdlRxRateVht;
+                    awdlRxMcsLast = rf & 0xf;
+                    awdlRxNssLast = ((rf >> 4) & 3) + 1;
+                    awdlRxBwLast = (rf >> 11) & 3;
+                    awdlRxSgiLast = (rf >> 13) & 1;
+                } else if (rf & (1U << 8)) {
+                    ++awdlRxRateHt;
+                } else {
+                    ++awdlRxRateLegacy;
+                }
+                const uint64_t tsf = le64toh(desc->v1.tsf_on_air_rise);
+                if (tsf && awdlRxPrevTsf && tsf >= awdlRxPrevTsf) {
+                    const uint64_t gap = tsf - awdlRxPrevTsf;
+                    if (gap < 20) ++awdlRxGapLt20;
+                    else if (gap < 100) ++awdlRxGap20to100;
+                    else if (gap < 500) ++awdlRxGap100to500;
+                    else if (gap < 2000) ++awdlRxGap500to2k;
+                    else ++awdlRxGapGt2k;
+                    if (gap > 200) ++awdlRxBursts;
+                }
+                if (tsf) awdlRxPrevTsf = tsf;
+                ++awdlRxDiagData;
+                const uint32_t rd = le32toh(desc->reorder_data);
+                const uint32_t baid = (rd & IWM_RX_MPDU_REORDER_BAID_MASK) >> IWM_RX_MPDU_REORDER_BAID_SHIFT;
+                const uint16_t sn = uint16_t((rd & IWM_RX_MPDU_REORDER_SN_MASK) >> IWM_RX_MPDU_REORDER_SN_SHIFT);
+                if (baid == IWM_RX_REORDER_DATA_INVALID_BAID) {
+                    ++awdlRxNoBa;
+                } else {
+                    if (awdlRxPrevSnValid && awdlRxPrevBaid == baid) {
+                        if (uint16_t((awdlRxPrevSn + 1) & 0xfff) == sn) ++awdlRxSnContig;
+                        else ++awdlRxSnGaps;
+                    }
+                    awdlRxPrevSn = sn;
+                    awdlRxPrevBaid = uint8_t(baid);
+                    awdlRxPrevSnValid = true;
+                }
+            }
             if (frame.length >= 500) {
                 uint64_t ru = 0, rns = 0;
                 clock_get_uptime(&ru);
@@ -1233,7 +1278,7 @@ iwm_rx_mpdu_mq(struct iwm_softc *sc, mbuf_t m, void *pktdata,
             ++awdlRocTargetOutsideWindow;
     }
     if (awdlEnabled && iwm_awdl_receive(sc, m, desc->v1.channel,
-        iwm_rxmq_get_signal_strength(sc, &rx_status, le32toh(desc->v1.rate_n_flags), desc), desc->v1.mac_context)) {
+        iwm_rxmq_get_signal_strength(sc, &rx_status, le32toh(desc->v1.rate_n_flags), desc), desc->v1.mac_context, desc)) {
         mbuf_freem(m);
         return;
     }
