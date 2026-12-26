@@ -2453,6 +2453,10 @@ iwm_awdl_tx_reset()
     awdlAggQueueEnabled = false;
     awdlAggQueueResult = 0;
     awdlBaTidChosen = false;
+    awdlRxBaPending = false;
+    awdlRxBaApplied = false;
+    awdlRxBaTid = 0;
+    awdlRxBaBaid = 0xff;
     awdlBaTidActive = uint8_t(kAwdlBaTid);
     awdlAggQueue = kIwmAwdlAggQueue;
     awdlBaSeq = 0;
@@ -3099,6 +3103,93 @@ iwm_awdl_roc_tx_tick(uint64_t now)
         awdlRocTx.syncSubmitted = true;
 }
 
+// Replies to the peer's inbound ADDBA request: add a receive BA session on the
+// AWDL peer station for that TID (the firmware then knows the peer's A-MPDUs
+// belong to a BA agreement) and answer with an ADDBA response. Opt-in only:
+// without -itlawdlrxba the driver behaves exactly as before.
+int ItlIwm::
+iwm_awdl_rxba_tick(struct iwm_softc *sc)
+{
+    if (!awdlRxBaEnabled || !awdlRxBaPending || dmaDetaching)
+        return 0;
+    if (!awdlTx.ready || awdlTx.halted || awdlTx.generation != sc->sc_generation)
+        return 0;
+    if (!awdlAwSyncAddr[0] || !awdlPeerStaCreated)
+        return 0;
+    const uint8_t tid = awdlRxBaReq.tid;
+    if (tid >= 8) {
+        awdlRxBaPending = false;
+        return 0;
+    }
+
+    // 1) Firmware RX BA session on the peer station (STA 3). If an older
+    // session for another TID is still installed, remove it first.
+    if (awdlRxBaApplied && awdlRxBaTid != tid && awdlRxBaBaid != 0xff) {
+        struct iwm_add_sta_cmd rm{};
+        rm.sta_id = kIwmAwdlPeerStaId;
+        rm.mac_id_n_color = htole32(awdlMacIdColor);
+        rm.add_modify = IWM_STA_MODE_MODIFY;
+        rm.modify_mask = IWM_STA_MODIFY_REMOVE_BA_TID;
+        rm.remove_immediate_ba_tid = awdlRxBaTid;
+        uint32_t rmStatus = IWM_ADD_STA_SUCCESS;
+        (void)iwm_send_cmd_pdu_status(sc, IWM_ADD_STA, sizeof(rm), &rm, &rmStatus);
+        awdlRxBaApplied = false;
+        awdlRxBaBaid = 0xff;
+    }
+    if (!awdlRxBaApplied || awdlRxBaTid != tid) {
+        const bool haveStaType = isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_STA_TYPE);
+        struct iwm_add_sta_cmd cmd{};
+        cmd.sta_id = kIwmAwdlPeerStaId;
+        cmd.mac_id_n_color = htole32(awdlMacIdColor);
+        cmd.add_modify = IWM_STA_MODE_MODIFY;
+        cmd.modify_mask = IWM_STA_MODIFY_ADD_BA_TID;
+        cmd.add_immediate_ba_tid = tid;
+        cmd.add_immediate_ba_ssn = htole16(awdlRxBaReq.ssn);
+        cmd.rx_ba_window = htole16(awdlRxBaReq.window);
+        if (haveStaType)
+            cmd.station_type = IWM_STA_LINK;
+        uint32_t status = IWM_ADD_STA_SUCCESS;
+        const int err = iwm_send_cmd_pdu_status(sc, IWM_ADD_STA,
+            haveStaType ? sizeof(cmd) : sizeof(struct iwm_add_sta_cmd_v7), &cmd, &status);
+        awdlRxBaResult = err ? (0x80000000U | uint32_t(err)) : status;
+        if (err || (status & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS ||
+            !(status & IWM_ADD_STA_BAID_VALID_MASK)) {
+            ++awdlRxBaErrors;
+            awdlRxBaPending = false; // the peer retries; do not answer yet
+            return err ? err : EIO;
+        }
+        awdlRxBaApplied = true;
+        awdlRxBaTid = tid;
+        awdlRxBaBaid = uint8_t((status & IWM_ADD_STA_BAID_MASK) >> IWM_ADD_STA_BAID_SHIFT);
+    }
+
+    // 2) ADDBA response, accepting the session (status 0, no A-MSDU).
+    uint8_t frame[ItlAWDL::kAddbaResponseLength] = {};
+    const size_t length = ItlAWDL::buildAddbaResponse(frame, sizeof(frame), awdlRxBaReq,
+        sc->sc_awdl_addr, ++awdlRxBaSeq, 0, false);
+    if (!length) {
+        ++awdlRxBaErrors;
+        awdlRxBaPending = false;
+        return EINVAL;
+    }
+    mbuf_t packet = nullptr;
+    unsigned maxChunks = 1;
+    if (mbuf_allocpacket(MBUF_DONTWAIT, length, &maxChunks, &packet) || !packet) {
+        ++awdlRxBaErrors;
+        return ENOMEM;
+    }
+    mbuf_copyback(packet, 0, length, frame, MBUF_WAITOK);
+    mbuf_pkthdr_setlen(packet, length);
+    const int err = iwm_awdl_tx_submit(sc, packet, sc->sc_awdl_addr);
+    if (!err) {
+        ++awdlRxBaAnswers;
+        awdlRxBaPending = false;
+    } else {
+        ++awdlRxBaErrors;
+    }
+    return err;
+}
+
 int ItlIwm::
 iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
 {
@@ -3121,6 +3212,7 @@ iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
     if (!iwm_awdl_active(sc))
         return 0;
 
+    iwm_awdl_rxba_tick(sc);
     const bool dataActive = awdlTx.lastData && now - awdlTx.lastData < 1000000;
     const uint64_t syncPeriod = dataActive ? 100000 : 45000;
     if (queuedTotal() < kIwmAwdlTxWindow && (!awdlTx.lastSync || now - awdlTx.lastSync >= syncPeriod)) {
@@ -3215,6 +3307,15 @@ iwm_awdl_tx_publish()
     root->setProperty("ITLAWDLIwmBaCalls", awdlBaCalls, 32);
     root->setProperty("ITLAWDLIwmBaAttempts", awdlBaAttempts, 32);
     root->setProperty("ITLAWDLIwmBaSeen", awdlBaSeen, 32);
+    root->setProperty("ITLAWDLIwmRxBaEnabled", awdlRxBaEnabled);
+    root->setProperty("ITLAWDLIwmRxBaSeen", awdlRxBaSeen, 32);
+    root->setProperty("ITLAWDLIwmRxBaPending", awdlRxBaPending);
+    root->setProperty("ITLAWDLIwmRxBaApplied", awdlRxBaApplied);
+    root->setProperty("ITLAWDLIwmRxBaTid", uint32_t(awdlRxBaTid), 32);
+    root->setProperty("ITLAWDLIwmRxBaBaid", uint32_t(awdlRxBaBaid), 32);
+    root->setProperty("ITLAWDLIwmRxBaResult", awdlRxBaResult, 32);
+    root->setProperty("ITLAWDLIwmRxBaAnswers", awdlRxBaAnswers, 32);
+    root->setProperty("ITLAWDLIwmRxBaErrors", awdlRxBaErrors, 32);
     root->setProperty("ITLAWDLIwmBaStaApplied", awdlBaStaApplied);
     root->setProperty("ITLAWDLIwmBaStaResult", awdlBaStaResult, 32);
     root->setProperty("ITLAWDLIwmPeerStaCreated", awdlPeerStaCreated);

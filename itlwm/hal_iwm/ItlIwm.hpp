@@ -337,6 +337,7 @@ public:
     int    iwm_awdl_tx_teardown(struct iwm_softc *);
     void   iwm_awdl_tx_reset();
     int    iwm_awdl_tx_tick(struct iwm_softc *, uint8_t channel, const uint8_t *address);
+    int    iwm_awdl_rxba_tick(struct iwm_softc *sc);
     void   iwm_awdl_tx_publish();
     void   iwm_awdl_tx_complete(struct iwm_softc *, struct iwm_tx_resp *, uint8_t index, int qid, uint8_t staId);
     void   iwm_awdl_ba_notif(struct iwm_softc *, struct iwm_ba_notif *);
@@ -604,6 +605,14 @@ private:
     uint32_t awdlBaCalls = 0, awdlBaAttempts = 0, awdlBaSeen = 0;
     uint8_t awdlBaSample[40] = {};
     uint8_t awdlBaSampleLen = 0;
+    // -itlawdlrxba: accept the peer's inbound ADDBA requests (iPad -> Mac data)
+    // and add a receive BA session on the AWDL peer station so the iPad can
+    // aggregate its transmissions instead of sending one MPDU at a time.
+    bool awdlRxBaEnabled = false, awdlRxBaPending = false, awdlRxBaApplied = false;
+    ItlAWDL::AddbaRequest awdlRxBaReq = {};
+    uint8_t awdlRxBaTid = 0, awdlRxBaBaid = 0xff;
+    uint16_t awdlRxBaSeq = 0;
+    uint32_t awdlRxBaSeen = 0, awdlRxBaAnswers = 0, awdlRxBaErrors = 0, awdlRxBaResult = 0;
     uint64_t awdlBaNextTryUS = 0;
     uint32_t awdlMacIdColor = 0, awdlBaStaResult = 0;
     bool awdlBaStaApplied = false;

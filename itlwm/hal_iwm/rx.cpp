@@ -190,6 +190,18 @@ iwm_awdl_receive(struct iwm_softc *sc, mbuf_t m, unsigned channel, int32_t rssi,
             awdlBaToken = baAnswer.token;
             awdlBaAccepted = baAnswer.status == 0 && baAnswer.immediate;
         }
+        // -itlawdlrxba: the peer's ADDBA request (it wants to aggregate what
+        // it sends to us). Record it; the TX tick adds the firmware RX BA
+        // session on the peer station and sends the ADDBA response.
+        AddbaRequest baRequest = {};
+        if (baLength >= 33 && parseAddbaRequest(bytes, baLength, sc->sc_awdl_addr, &baRequest)) {
+            ++awdlRxBaSeen;
+            if (awdlRxBaEnabled && !rocFrame && awdlAwSyncAddr[0] &&
+                memcmp(baRequest.peer, awdlAwSyncAddr, sizeof(baRequest.peer)) == 0) {
+                awdlRxBaReq = baRequest;
+                awdlRxBaPending = true;
+            }
+        }
     }
     switch (frame.kind) {
         case IwmRxKind::Station:

@@ -236,6 +236,11 @@ attach(IOPCIDevice *device)
              * BE FIFO 换到 VO FIFO（EDCA 参数不变）。 */
             awdlAggVo = awdlTxEnabled &&
                 PE_parse_boot_argn("-itlwaggvo", &argument, sizeof(argument));
+            /* 接收方向 Block Ack：-itlawdlrxba 在收到 iPad 的 ADDBA Request
+             * 时回 ADDBA Response，并把 RX BA 挂到 AWDL peer station，让
+             * iPad 的发送可以走 A-MPDU（此前只回 TX 方向的 BA）。 */
+            awdlRxBaEnabled = awdlEnabled &&
+                PE_parse_boot_argn("-itlawdlrxba", &argument, sizeof(argument));
             /* 兜底：开了 VO 但没给 txop 值也走 3008，免得只测到一半变量。 */
             if (awdlTxVo && !awdlTxopUS)
                 awdlTxopUS = 3008;
