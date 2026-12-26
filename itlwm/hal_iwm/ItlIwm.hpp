@@ -691,6 +691,10 @@ private:
     unsigned awdlDataSeq = 0, awdlBaSeq = 0, awdlBaStartSeq = 0;
     bool awdlTxVo = false;
     unsigned awdlTxopUS = 0;
+    // -itlwaggvo: put the AWDL aggregate queue (TID0/7 on the peer station) in
+    // the VO FIFO instead of BE, so the aggregated stream sits on the high
+    // priority AC rather than behind best-effort traffic.
+    bool awdlAggVo = false;
     // 隔离实验：在已验证成功的 AWDL LISTENER 上下文上，仅把 mac_type 换成 GO。
     bool apGoProbe2 = false, apGo2Done = false;
     int apGo2Err = 0, apGo2Reset = 0;

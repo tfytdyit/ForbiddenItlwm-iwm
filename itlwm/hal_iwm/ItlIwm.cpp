@@ -232,6 +232,10 @@ attach(IOPCIDevice *device)
             if (PE_parse_boot_argn("itlwtxop", &txopValue, sizeof(txopValue)) &&
                 txopValue > 0 && txopValue <= 8160)
                 awdlTxopUS = (unsigned)txopValue;
+            /* Aggregate queue FIFO 高优先级实验：-itlwaggvo 把 AWDL 聚合队列从
+             * BE FIFO 换到 VO FIFO（EDCA 参数不变）。 */
+            awdlAggVo = awdlTxEnabled &&
+                PE_parse_boot_argn("-itlwaggvo", &argument, sizeof(argument));
             /* 兜底：开了 VO 但没给 txop 值也走 3008，免得只测到一半变量。 */
             if (awdlTxVo && !awdlTxopUS)
                 awdlTxopUS = 3008;
@@ -447,6 +451,7 @@ void ItlIwm::iwm_awdl_publish()
     controller->setProperty("ITLAWDLCoexAdds", awdlAdds, 32);
     controller->setProperty("ITLAWDLCoexRecovers", awdlRecovers, 32);
     controller->setProperty("ITLAWDLCoexTxopUS", awdlTxopUS, 32);
+    controller->setProperty("ITLAWDLCoexAggVo", (uint32_t)(awdlAggVo ? 1 : 0), 32);
     controller->setProperty("ITLAWDLCoexDataSeq", awdlDataSeq, 32);
     controller->setProperty("ITLAWDLCoexTxOnVo", (uint32_t)(awdlTxVo ? 1 : 0), 32);
     controller->setProperty("ITLAWDLIwmHt", awdlHtEnabled);

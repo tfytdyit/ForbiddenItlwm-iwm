@@ -2523,8 +2523,9 @@ iwm_awdl_ba_apply(struct iwm_softc *sc)
             awdlAggQueueResult = EBUSY;
             return EBUSY;
         }
+        // -itlwaggvo puts the aggregate queue on the VO FIFO instead of BE.
         const int err = iwm_enable_txq(sc, kIwmAwdlPeerStaId, awdlAggQueue,
-            IWM_TX_FIFO_BE, 0, awdlBaTidActive, 1);
+            awdlAggVo ? IWM_TX_FIFO_VO : IWM_TX_FIFO_BE, 0, awdlBaTidActive, 1);
         iwm_nic_unlock(sc);
         awdlAggQueueResult = err ? uint32_t(err) : 0;
         if (err) {
