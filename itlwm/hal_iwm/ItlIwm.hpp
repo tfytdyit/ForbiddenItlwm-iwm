@@ -586,6 +586,15 @@ private:
     // listener transmits blind today; this follows the peer's own sync so frames
     // land inside its availability window instead of whenever the radio is idle.
     bool awdlAwSyncEnabled = false;
+    // -itlawdlresync: on every AWDL context teardown/rebind (AP <-> standalone
+    // switch) forget the peer's stale availability schedule and let the first
+    // ADDBA request of the new session bypass the sync gate, so the session is
+    // renegotiated automatically instead of needing AirDrop reopened by hand.
+    bool awdlResyncOnSwitch = false;
+    // -itlawdltx64: 64 frames per 2 ms TX tick instead of 32.
+    bool awdlTxBurst64 = false;
+    // -itlawdlnopaus: skip the sync-gate pause during bulk TX.
+    bool awdlTxNoPause = false;
     // M2 trial: send AWDL unicast data at 54 Mbps legacy instead of 24 (the
     // highest legacy rate; no firmware station change involved).
     bool awdlRate54 = false;
@@ -647,6 +656,8 @@ private:
     uint32_t awdlBaNotifBmLo = 0, awdlBaNotifBmHi = 0;
     ItlAWDL::PeerSchedule awdlAwSyncSched = {};
     uint8_t awdlAwSyncAddr[6] = {};
+    uint8_t awdlAwSyncPendingAddr[6] = {};
+    uint32_t awdlAwSyncPendingCount = 0, awdlAwSyncIgnored = 0;
     uint64_t awdlAwSyncHeardUS = 0;
     uint64_t awdlBigTxUS = 0;
     uint64_t awdlBigRxUS = 0;

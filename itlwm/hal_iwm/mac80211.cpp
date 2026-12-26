@@ -2474,6 +2474,16 @@ iwm_awdl_tx_reset()
     awdlTx.txGapMaxUS = 0;
     awdlTx.txGapSumUS = 0;
     awdlTx.txLastSubmitUS = 0;
+    // -itlawdlresync: an AP <-> standalone switch tears the whole session down.
+    // Only a schedule that had been refuted (known()==false, which blocked the
+    // ADDBA request forever until AirDrop was reopened on both ends) is reset.
+    // A calibrated schedule is kept: same peer and (on this router) the same
+    // channel 149, so wiping it forced a 300-frame recalibration after every
+    // switch and the transfer stayed slow for tens of seconds.
+    if (awdlResyncOnSwitch && !awdlAwSyncSched.known()) {
+        awdlAwSyncSched.reset();
+        awdlAwSyncHeardUS = 0;
+    }
 }
 
 // M2c probe: ask the peer for a Block Ack session on TID 0. Nothing changes in
@@ -2687,7 +2697,9 @@ iwm_awdl_ba_request(struct iwm_softc *sc)
     // ACKed, which is what the first probe burned all its attempts on.
     awdlBaBlock = 5;
     uint64_t baHoldUS = 0;
-    if (iwm_aw_sync_wait(baNowUS, &baHoldUS))
+    // -itlawdlresync: after a context switch the first request of the fresh
+    // session must not wait on a schedule that has not been re-learned yet.
+    if (awdlBaTried && iwm_aw_sync_wait(baNowUS, &baHoldUS))
         return 0;
     awdlBaBlock = 0;
     if (!awdlBaTidChosen) {
@@ -2721,7 +2733,9 @@ iwm_awdl_ba_request(struct iwm_softc *sc)
             return EBUSY;
         }
     }
-    awdlBaNextTryUS = baNowUS + 1000000;
+    // -itlawdlresync: retry the first few ADDBA requests faster (300 ms) so a
+    // fresh session's handshake finishes in about a second instead of 5-10 s.
+    awdlBaNextTryUS = baNowUS + (awdlResyncOnSwitch && awdlBaAttempts < 4 ? 300000 : 1000000);
     ++awdlBaToken;
     // Ask the peer to start a fresh BA window at sequence 0. Non-QoS frames
     // sent while the handshake is pending keep their own awdlDataSeq counter;
@@ -3240,7 +3254,11 @@ iwm_awdl_tx_tick(struct iwm_softc *sc, uint8_t channel, const uint8_t *address)
     // D8: push up to 32 frames per 2 ms tick so the firmware always has a batch
     // waiting when it starts an A-MPDU (AGG_START). With only 8 it drained each
     // frame before the next arrived and the Ba session never aggregated.
-    for (unsigned sent = 0; sent < 32 && queuedTotal() < kIwmAwdlTxWindow; ++sent) {
+    // -itlawdltx64: 32 frames per 2 ms tick caps TX at ~24 MB/s raw (17-18
+    // MB/s payload); 64 lifts the ceiling to ~47 MB/s while keeping the 2 ms
+    // cadence that keeps the peer's feedback alive.
+    const unsigned txBudget = awdlTxBurst64 ? 64 : 32;
+    for (unsigned sent = 0; sent < txBudget && queuedTotal() < kIwmAwdlTxWindow; ++sent) {
         mbuf_t packet = nullptr;
         const auto built = itlAWDLBuildTransmit(getController(), &packet);
         if (built != kIOReturnSuccess || !packet) {

@@ -210,6 +210,17 @@ attach(IOPCIDevice *device)
                 PE_parse_boot_argn("-itlv80lq", &argument, sizeof(argument));
             awdlAwSyncEnabled = awdlEnabled &&
                 PE_parse_boot_argn("-itlawdliwmawsync", &argument, sizeof(argument));
+            /* -itlawdlresync: forget the stale peer schedule and re-negotiate BA
+             * automatically after an AP <-> standalone context switch. */
+            awdlResyncOnSwitch = awdlEnabled &&
+                PE_parse_boot_argn("-itlawdlresync", &argument, sizeof(argument));
+            /* -itlawdltx64: 64 frames per 2 ms tick instead of 32, so the TX
+             * submission ceiling rises from ~24 MB/s to ~47 MB/s. */
+            awdlTxBurst64 = awdlTxEnabled &&
+                PE_parse_boot_argn("-itlawdltx64", &argument, sizeof(argument));
+            /* -itlawdlnopaus: no sync-gate pause during bulk TX. */
+            awdlTxNoPause = awdlAwSyncEnabled &&
+                PE_parse_boot_argn("-itlawdlnopaus", &argument, sizeof(argument));
             /* Stall recovery: off by default. l3qua confirmed on the AC 9461 that it breaks
              * AirDrop and that removing it restores transfers, so it is now opt-in via
              * -itlawdliwmstallrec instead of opt-out. */
@@ -601,12 +612,38 @@ void ItlIwm::iwm_aw_sync_note(const uint8_t *frame, size_t length, unsigned chan
         return;
     }
     if (memcmp(source, awdlAwSyncAddr, sizeof(awdlAwSyncAddr)) != 0) {
+        // -itlawdlresync: several AWDL devices in the neighbourhood flip this
+        // source several times a second (AwSyncResets, matching sequences with
+        // foreign channels). Every flip reset the schedule and replaced the
+        // peer's availability windows with another device's (2-4 entries on our
+        // channel), pausing Mac->iPad TX most of the time until AirDrop was
+        // reopened. Keep the known peer: a foreign source is adopted only
+        // when the peer has been quiet for 8 s, or after 8 consecutive sync
+        // frames from the same new source (covers a peer address change).
+        const bool havePeer = awdlAwSyncAddr[0] != 0;
+        const bool peerQuiet = !awdlAwSyncHeardUS || nowUS < awdlAwSyncHeardUS ||
+            nowUS - awdlAwSyncHeardUS > 8000000ULL;
+        if (awdlResyncOnSwitch && havePeer && !peerQuiet) {
+            if (memcmp(source, awdlAwSyncPendingAddr, sizeof(awdlAwSyncPendingAddr)) == 0)
+                ++awdlAwSyncPendingCount;
+            else {
+                memcpy(awdlAwSyncPendingAddr, source, sizeof(awdlAwSyncPendingAddr));
+                awdlAwSyncPendingCount = 1;
+            }
+            if (awdlAwSyncPendingCount < 8) {
+                ++awdlAwSyncIgnored;
+                return;
+            }
+        }
         memcpy(awdlAwSyncAddr, source, sizeof(awdlAwSyncAddr));
+        awdlAwSyncPendingCount = 0;
         awdlAwSyncSched.reset();
         ++awdlAwSyncReset;
         // D7: the EAW counter restarts at 0 after a reset; drop the old dedup state
         // so the first boundary of the new anchor posts immediately.
         g_iwmAwStartHaveLast = false;
+    } else {
+        awdlAwSyncPendingCount = 0;
     }
     awdlAwSyncSched.note(info, nowUS, uint8_t(channel));
     awdlAwSyncSched.notePeerFrame(nowUS, uint8_t(channel));
@@ -619,6 +656,11 @@ void ItlIwm::iwm_aw_sync_note(const uint8_t *frame, size_t length, unsigned chan
 bool ItlIwm::iwm_aw_sync_wait(uint64_t nowUS, uint64_t *waitUS, bool dozing)
 {
     if (!awdlAwSyncEnabled || !waitUS)
+        return false;
+    // -itlawdlnopaus: during bulk TX (dozing==false) ignore the peer's away
+    // entries so a temporarily low-presence advertisement (Present 4/16 seen
+    // mid-transfer) cannot throttle TX down to ~25%.
+    if (awdlTxNoPause && !dozing)
         return false;
     // Same gate iwx uses: away entries and "on our channel but past the first
     // window" are both worth waiting for, within the cap below.
@@ -660,6 +702,13 @@ void ItlIwm::iwm_aw_sync_publish()
     controller->setProperty("ITLAWDLIwmAwSyncUnknown", awdlAwSyncUnknown, 32);
     controller->setProperty("ITLAWDLIwmAwSyncLate", awdlAwSyncLate, 32);
     controller->setProperty("ITLAWDLIwmAwSyncResets", awdlAwSyncReset, 32);
+    controller->setProperty("ITLAWDLIwmAwSyncIgnored", awdlAwSyncIgnored, 32);
+    controller->setProperty("ITLAWDLIwmAwSyncPendingCnt", awdlAwSyncPendingCount, 32);
+    char syncPeer[20] = {};
+    snprintf(syncPeer, sizeof(syncPeer), "%02x:%02x:%02x:%02x:%02x:%02x",
+        awdlAwSyncAddr[0], awdlAwSyncAddr[1], awdlAwSyncAddr[2],
+        awdlAwSyncAddr[3], awdlAwSyncAddr[4], awdlAwSyncAddr[5]);
+    controller->setProperty("ITLAWDLIwmAwSyncPeer", syncPeer);
 }
 
 void ItlIwm::iwm_awdl_timeout(void *arg)
