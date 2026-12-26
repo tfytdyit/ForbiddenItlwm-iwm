@@ -595,6 +595,10 @@ private:
     bool awdlTxBurst64 = false;
     // -itlawdlnopaus: skip the sync-gate pause during bulk TX.
     bool awdlTxNoPause = false;
+    // -itlawdlidlegate: treat a peer whose sequence has <=5 entries on our
+    // channel as dozing even during bulk TX, so frames go only at the start of
+    // its awake AWs instead of being retried/dropped (which QUIC reads as loss).
+    bool awdlIdleGate = false;
     // M2 trial: send AWDL unicast data at 54 Mbps legacy instead of 24 (the
     // highest legacy rate; no firmware station change involved).
     bool awdlRate54 = false;
@@ -662,6 +666,7 @@ private:
     uint64_t awdlBigTxUS = 0;
     uint64_t awdlBigRxUS = 0;
     uint32_t awdlAwSyncSent = 0, awdlAwSyncDefer = 0, awdlAwSyncUnknown = 0;
+    uint32_t awdlAwSyncIdleGate = 0;
     uint32_t awdlAwSyncLate = 0, awdlAwSyncReset = 0;
     uint8_t awdlRocTxChannel;
     uint8_t awdlRocChannel, awdlRocMask, awdlRocHostMask, awdlRocHostListenMask;
