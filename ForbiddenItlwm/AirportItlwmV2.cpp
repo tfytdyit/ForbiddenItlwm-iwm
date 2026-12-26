@@ -1617,6 +1617,32 @@ static bool itlAWDLTwoStreams()
     return cached == 1 && gItlAWDLCardStreams != 1;
 }
 
+// -itlawdliwm2ssadv / -itlawdliwm80cls: what the iwm path tells the peer in the AWDL
+// data-rate TLV (7) and channel-sequence TLV (18). It used to say one RX stream and a
+// 20 MHz operating class whatever the link did; the peer's rate control then stops at
+// HT MCS 7 20 MHz 1x1 SGI (72 Mbit/s, read back with -itlawdlrxdiag), which caps
+// iPad -> Mac at ~7 MB/s. Both are explicit boot-args (not itlAWDLFlag, which is
+// on by default for the tested set).
+static bool itlAWDLIwmTwoStreamsAdv()
+{
+    static int cached = -1;
+    if (cached < 0) {
+        int dummy = 0;
+        cached = PE_parse_boot_argn("-itlawdliwm2ssadv", &dummy, sizeof(dummy)) ? 1 : 0;
+    }
+    return cached == 1 && gItlAWDLCardStreams != 1;
+}
+
+static bool itlAWDLIwm80Class()
+{
+    static int cached = -1;
+    if (cached < 0) {
+        int dummy = 0;
+        cached = PE_parse_boot_argn("-itlawdliwm80cls", &dummy, sizeof(dummy)) ? 1 : 0;
+    }
+    return cached == 1;
+}
+
 bool ItlAWDLInterface::copyMasterIndication(uint8_t *output, size_t capacity, size_t *written,
                                             const uint8_t *execSlots, uint8_t iwmChannel)
 {
@@ -1652,16 +1678,18 @@ bool ItlAWDLInterface::buildMITLVs(const uint8_t *mi, size_t miLength, uint8_t *
     ItlAWDL::Clock electClock = ItlAWDL::ownClock();
     const bool elect = !iwmChannel && itlAWDLClockState(&electAdvert, &electClock);
     const uint8_t channel = iwmChannel ? iwmChannel : uint8_t(itlAWDLFixedChannel());
-    const bool twoStreams = !iwmChannel && itlAWDLTwoStreams();
+    const uint8_t chanClass = iwmChannel ? (itlAWDLIwm80Class() ? 128 : 0)
+                                         : uint8_t(itlAWDLChannelClass());
+    const bool twoStreams = iwmChannel ? itlAWDLIwmTwoStreamsAdv() : itlAWDLTwoStreams();
     bool built = miLength && ItlAWDL::buildMasterIndicationTLVs(mi, miLength, localFrameAddress,
                                                           scratch, capacity, &length, channel,
-                                                          iwmChannel ? 0 : uint8_t(itlAWDLChannelClass()), twoStreams,
+                                                          chanClass, twoStreams,
                                                           execSlots, elect ? &electAdvert : nullptr, iwmChannel != 0);
     if (!built && (exec || elect)) {
         length = 0;
         built = miLength && ItlAWDL::buildMasterIndicationTLVs(mi, miLength, localFrameAddress,
                                                           scratch, capacity, &length, channel,
-                                                          uint8_t(itlAWDLChannelClass()), twoStreams);
+                                                          chanClass, twoStreams);
     }
     if (built && length <= capacity) {
         memcpy(output, scratch, length);
@@ -3604,10 +3632,13 @@ IOReturn AirportItlwm::buildAWDLSyncProbe(mbuf_t *packet, uint64_t nowUS, uint8_
     ItlAWDL::Clock electClock = ItlAWDL::ownClock();
     const bool elect = !iwmChannel && itlAWDLClockState(&electAdvert, &electClock);
     const uint8_t fixedChannel = iwmChannel ? iwmChannel : uint8_t(itlAWDLFixedChannel());
+    const uint8_t iwmClass = iwmChannel ? (itlAWDLIwm80Class() ? 128 : 0)
+                                        : uint8_t(itlAWDLChannelClass());
+    const bool iwmStreams = iwmChannel ? itlAWDLIwmTwoStreamsAdv() : itlAWDLTwoStreams();
     if (valid && !isMI && (awdlExtendFrames || iwmChannel) &&
         !ItlAWDL::extendWithPeerTLVs(snapshot->staticTLVs, &snapshot->templateLength,
                                      sizeof(snapshot->staticTLVs), snapshot->address, fixedChannel,
-                                     iwmChannel ? 0 : uint8_t(itlAWDLChannelClass()), !iwmChannel && itlAWDLTwoStreams(),
+                                     iwmClass, iwmStreams,
                                      execPlan,
                                      elect ? &electAdvert : nullptr, iwmChannel != 0))
     {
