@@ -1675,7 +1675,7 @@ void ItlIwm::iwm_awdl_tick()
             struct ieee80211_channel *chan = &com.sc_ic.ic_channels[com.sc_awdl_channel];
             if (chan->ic_freq) {
                 awdlStandalonePhyResult = iwm_phy_ctxt_update(&com,
-                    &com.sc_phyctxt[0], chan, 1, 1, 0);
+                    &com.sc_phyctxt[0], chan, awdlMimo2x2 ? 2 : 1, awdlMimo2x2 ? 2 : 1, 0);
                 if (awdlStandalonePhyResult) {
                     iwm_awdl_fault(awdlStandalonePhyResult);
                     return;
@@ -1784,7 +1784,7 @@ void ItlIwm::iwm_awdl_tick()
                 }
                 if (com.sc_phyctxt[0].channel != standaloneChan || awdlVht80) {
                     awdlStandalonePhyResult = iwm_phy_ctxt_update(&com,
-                        &com.sc_phyctxt[0], standaloneChan, 1, 1, 0);
+                        &com.sc_phyctxt[0], standaloneChan, awdlMimo2x2 ? 2 : 1, awdlMimo2x2 ? 2 : 1, 0);
                     if (awdlStandalonePhyResult) {
                         iwm_awdl_fault(awdlStandalonePhyResult);
                         return;
